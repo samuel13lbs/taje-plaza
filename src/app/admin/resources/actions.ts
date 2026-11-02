@@ -7,6 +7,7 @@ import {
   ResourceType,
 } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { requireStaffRole } from "@/lib/auth";
 import { runSerializableTransaction } from "@/lib/transactions";
 
 export type ResourceActionState = {
@@ -23,6 +24,7 @@ export async function updateResourceStatus(
   newStatus: ResourceStatus
 ): Promise<ResourceActionState> {
   try {
+    await requireStaffRole(["ADMIN", "RECEPTIONIST"]);
     if (!resourceId) {
       return { success: false, message: "Identifiant de ressource manquant." };
     }
@@ -66,6 +68,7 @@ export async function createResource(
   formData: FormData
 ): Promise<ResourceActionState> {
   try {
+    await requireStaffRole(["ADMIN"]);
     const name = (formData.get("name") as string)?.trim();
     const type = formData.get("type") as ResourceType;
     const description = (formData.get("description") as string)?.trim();
@@ -145,6 +148,7 @@ export async function createResourceBlock(
   formData: FormData
 ): Promise<ResourceActionState> {
   try {
+    await requireStaffRole(["ADMIN", "RECEPTIONIST"]);
     const resourceId = formData.get("resourceId") as string;
     const startDateRaw = formData.get("startDate") as string;
     const endDateRaw = formData.get("endDate") as string;

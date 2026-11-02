@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { InventoryCategory, StockMovementType } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { requireStaffRole } from "@/lib/auth";
 import { runSerializableTransaction } from "@/lib/transactions";
 
 export type ActionState = {
@@ -18,6 +19,7 @@ export async function createInventoryItem(
   formData: FormData
 ): Promise<ActionState> {
   try {
+    await requireStaffRole(["ADMIN", "STOCK_MANAGER"]);
     const name = (formData.get("name") as string)?.trim();
     const categoryRaw = formData.get("category") as string;
     const unitPrice = parseFloat(formData.get("unitPrice") as string);
@@ -111,6 +113,7 @@ export async function restockInventoryItem(
   formData: FormData
 ): Promise<ActionState> {
   try {
+    await requireStaffRole(["ADMIN", "STOCK_MANAGER"]);
     const inventoryItemId = formData.get("inventoryItemId") as string;
     const quantity = parseInt(formData.get("quantity") as string, 10);
     const description =
@@ -184,6 +187,7 @@ export async function recordStockOut(
   formData: FormData
 ): Promise<ActionState> {
   try {
+    await requireStaffRole(["ADMIN", "STOCK_MANAGER", "RECEPTIONIST"]);
     const inventoryItemId = formData.get("inventoryItemId") as string;
     const quantity = parseInt(formData.get("quantity") as string, 10);
     const movementTypeRaw =

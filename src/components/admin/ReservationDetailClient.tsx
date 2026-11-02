@@ -232,6 +232,13 @@ export function ReservationDetailClient({
     });
   }
 
+  function isSecurityRejection(msg?: string): boolean {
+    if (!msg) return false;
+    return (
+      msg.startsWith("Accès refusé") || msg.startsWith("Session expirée")
+    );
+  }
+
   function handlePaymentSubmit(formData: FormData) {
     setFeedback(null);
     const amountVal = parseFloat(formData.get("amount") as string) || 0;
@@ -249,7 +256,7 @@ export function ReservationDetailClient({
       const result = await recordDepositPayment(formData);
       if (result.success) {
         setFeedback({ type: "success", text: result.message });
-      } else if (usingFallbackData) {
+      } else if (usingFallbackData && !isSecurityRejection(result.message)) {
         // Simulation locale fluide en mode démo sans DB PostgreSQL
         const newDeposit = reservation.depositPaid + amountVal;
         const newStatus =
@@ -299,7 +306,10 @@ export function ReservationDetailClient({
         reservation.id,
         newStatus
       );
-      if (result.success || usingFallbackData) {
+      if (
+        result.success ||
+        (usingFallbackData && !isSecurityRejection(result.message))
+      ) {
         setReservation((prev) => ({ ...prev, status: newStatus }));
         setFeedback({
           type: "success",
@@ -335,7 +345,10 @@ export function ReservationDetailClient({
     startTransition(async () => {
       const res = await addExpressBeverageAction(fd);
 
-      if (!res.success && !usingFallbackData) {
+      if (
+        !res.success &&
+        (!usingFallbackData || isSecurityRejection(res.message))
+      ) {
         setFeedback({ type: "error", text: res.message });
         return;
       }
@@ -439,7 +452,10 @@ export function ReservationDetailClient({
     startTransition(async () => {
       const res = await returnUnopenedBeveragesAction(fd);
 
-      if (!res.success && !usingFallbackData) {
+      if (
+        !res.success &&
+        (!usingFallbackData || isSecurityRejection(res.message))
+      ) {
         setFeedback({ type: "error", text: res.message });
         return;
       }
@@ -543,7 +559,10 @@ export function ReservationDetailClient({
         })),
       });
 
-      if (result.success || usingFallbackData) {
+      if (
+        result.success ||
+        (usingFallbackData && !isSecurityRejection(result.message))
+      ) {
         setReservation((prev) => ({ ...prev, status: "COMPLETED" }));
         setFeedback({
           type: "success",

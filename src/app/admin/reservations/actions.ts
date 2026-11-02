@@ -18,6 +18,7 @@ import {
   canTransitionManually,
   STATUS_LABELS_FR,
 } from "@/lib/reservation-status";
+import { requireStaffRole } from "@/lib/auth";
 import { runSerializableTransaction } from "@/lib/transactions";
 
 export type ReservationActionResult = {
@@ -55,6 +56,7 @@ export async function recordDepositPayment(
   formData: FormData
 ): Promise<ReservationActionResult> {
   try {
+    await requireStaffRole(["ADMIN", "RECEPTIONIST"]);
     const reservationId = formData.get("reservationId") as string;
     const amount = parseFloat(formData.get("amount") as string);
     const paymentMethod = formData.get("paymentMethod") as PaymentMethod;
@@ -263,6 +265,7 @@ export async function updateReservationStatusAction(
   newStatus: ReservationStatus
 ): Promise<ReservationActionResult> {
   try {
+    await requireStaffRole(["ADMIN", "RECEPTIONIST"]);
     const updated = await runSerializableTransaction(async (tx) => {
       const reservation = await tx.reservation.findUnique({
         where: { id: reservationId },
@@ -421,6 +424,7 @@ export async function addExpressBeverageAction(
   formData: FormData
 ): Promise<ReservationActionResult> {
   try {
+    await requireStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
     const reservationId = formData.get("reservationId") as string;
     const inventoryItemId = formData.get("inventoryItemId") as string;
     const quantity = parseInt(formData.get("quantity") as string, 10);
@@ -578,6 +582,7 @@ export async function returnUnopenedBeveragesAction(
   formData: FormData
 ): Promise<ReservationActionResult> {
   try {
+    await requireStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
     const reservationId = formData.get("reservationId") as string;
     const inventoryItemId = formData.get("inventoryItemId") as string;
     const returnedQty = parseInt(formData.get("returnedQty") as string, 10);
@@ -747,6 +752,7 @@ export async function submitPostEventDamageReport(
   payload: SubmitDamageReportPayload
 ): Promise<SubmitDamageReportResult> {
   try {
+    await requireStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
     if (!payload.reservationId) {
       return {
         success: false,
