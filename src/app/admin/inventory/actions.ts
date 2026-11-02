@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { InventoryCategory, StockMovementType } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { runSerializableTransaction } from "@/lib/transactions";
 
 export type ActionState = {
   success: boolean;
@@ -192,6 +193,15 @@ export async function recordStockOut(
       (formData.get("description") as string)?.trim() ||
       "Sortie de stock enregistrée depuis le back-office";
 
+    const allowedStockOutTypes: StockMovementType[] = [
+      StockMovementType.CONSUMPTION,
+      StockMovementType.DAMAGE,
+      StockMovementType.CORRECTION,
+    ];
+    const movementType = allowedStockOutTypes.includes(movementTypeRaw)
+      ? movementTypeRaw
+      : StockMovementType.CONSUMPTION;
+
     if (!inventoryItemId || isNaN(quantity) || quantity <= 0) {
       return {
         success: false,
@@ -199,7 +209,7 @@ export async function recordStockOut(
       };
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runSerializableTransaction(async (tx) => {
       const item = await tx.inventoryItem.findUnique({
         where: { id: inventoryItemId },
       });
@@ -225,7 +235,7 @@ export async function recordStockOut(
       await tx.stockMovement.create({
         data: {
           inventoryItemId,
-          type: movementTypeRaw,
+          type: movementType,
           quantity: -Math.abs(quantity),
           description,
         },

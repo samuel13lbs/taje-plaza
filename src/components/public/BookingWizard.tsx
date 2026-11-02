@@ -100,6 +100,9 @@ export function BookingWizard({
   const [availabilities, setAvailabilities] = useState<
     Record<string, ResourceAvailabilityResult>
   >({});
+  const [equipmentAvailability, setEquipmentAvailability] = useState<
+    Record<string, number>
+  >({});
   const [isCheckingAvail, setIsCheckingAvail] = useState<boolean>(false);
   const [availError, setAvailError] = useState<string | null>(null);
 
@@ -151,10 +154,27 @@ export function BookingWizard({
 
       setDurationDays(res.durationDays);
       setAvailabilities(res.availabilities);
+      setEquipmentAvailability(res.equipmentAvailability || {});
 
       setSelectedResourceIds((prev) =>
         prev.filter((id) => res.availabilities[id]?.isAvailable !== false)
       );
+
+      // Réajuste les quantités déjà saisies si la disponibilité sur la nouvelle période est inférieure
+      if (res.equipmentAvailability) {
+        setQuantities((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const [itemId, qty] of Object.entries(next)) {
+            const maxOnPeriod = res.equipmentAvailability[itemId];
+            if (typeof maxOnPeriod === "number" && qty > maxOnPeriod) {
+              next[itemId] = Math.max(0, maxOnPeriod);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
     }
     runCheck();
     return () => {
@@ -193,8 +213,16 @@ export function BookingWizard({
     );
   }
 
+  function getEffectiveAvailableQty(item: SerializedInventoryItem): number {
+    if (item.category === "EQUIPMENT") {
+      return equipmentAvailability[item.id] ?? item.availableQty;
+    }
+    return item.availableQty;
+  }
+
   function updateItemQuantity(item: SerializedInventoryItem, nextQty: number) {
-    const clamped = Math.max(0, Math.min(item.availableQty, nextQty));
+    const maxAvail = getEffectiveAvailableQty(item);
+    const clamped = Math.max(0, Math.min(maxAvail, nextQty));
     setQuantities((prev) => ({
       ...prev,
       [item.id]: clamped,
@@ -214,7 +242,7 @@ export function BookingWizard({
     const nextQuantities = { ...quantities };
     const cappedItems: string[] = [];
 
-    // Identifie chaque équipement de table (chaises, assiettes, verres, fourchettes, cuillères, couteaux)
+    // Identifie uniquement chaque équipement de table (chaises, assiettes, verres, fourchettes, cuillères, couteaux)
     for (const item of equipmentCatalog) {
       const lower = item.name.toLowerCase();
       const isTableEquipment =
@@ -224,14 +252,14 @@ export function BookingWizard({
         lower.includes("fourchette") ||
         lower.includes("cuillère") ||
         lower.includes("cuillere") ||
-        lower.includes("couteau") ||
-        item.category === "EQUIPMENT";
+        lower.includes("couteau");
 
       if (isTableEquipment) {
-        const assignedQty = Math.min(targetGuests, item.availableQty);
+        const maxAvail = getEffectiveAvailableQty(item);
+        const assignedQty = Math.min(targetGuests, maxAvail);
         nextQuantities[item.id] = assignedQty;
         if (assignedQty < targetGuests) {
-          cappedItems.push(`${item.name} (max ${item.availableQty})`);
+          cappedItems.push(`${item.name} (max ${maxAvail})`);
         }
       }
     }
@@ -945,6 +973,7 @@ export function BookingWizard({
                 <div className="divide-y divide-slate-200 border border-slate-200 rounded-2xl overflow-hidden">
                   {equipmentCatalog.map((item) => {
                     const qty = quantities[item.id] || 0;
+                    const effectiveAvailable = getEffectiveAvailableQty(item);
                     return (
                       <div
                         key={item.id}
@@ -963,9 +992,9 @@ export function BookingWizard({
                             </span>
                             <span>•</span>
                             <span>
-                              Stock disponible :{" "}
+                              Dispo sur vos dates :{" "}
                               <strong className="text-emerald-700">
-                                {item.availableQty}
+                                {effectiveAvailable}
                               </strong>
                             </span>
                             {item.replacementCost && (
@@ -992,7 +1021,7 @@ export function BookingWizard({
                           <input
                             type="number"
                             min={0}
-                            max={item.availableQty}
+                            max={effectiveAvailable}
                             value={qty}
                             onChange={(e) =>
                               updateItemQuantity(

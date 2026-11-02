@@ -8,6 +8,17 @@ import {
   StockMovementType,
 } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import {
+  getEquipmentAvailabilityForPeriod,
+  getReservationPeriod,
+} from "@/lib/equipment-availability";
+import {
+  canAdjustBeverages,
+  canCloseWithInspection,
+  canTransitionManually,
+  STATUS_LABELS_FR,
+} from "@/lib/reservation-status";
+import { runSerializableTransaction } from "@/lib/transactions";
 
 export type ReservationActionResult = {
   success: boolean;
@@ -38,7 +49,7 @@ export interface SubmitDamageReportResult {
 
 /**
  * Enregistre un paiement d'acompte ou de solde (Mobile Money, Espèces, Virement, Carte)
- * dans `prisma.$transaction`.
+ * dans `runSerializableTransaction`.
  */
 export async function recordDepositPayment(
   formData: FormData
@@ -79,10 +90,11 @@ export async function recordDepositPayment(
       };
     }
 
-    const updatedInfo = await prisma.$transaction(async (tx) => {
+    const updatedInfo = await runSerializableTransaction(async (tx) => {
       const reservation = await tx.reservation.findUnique({
         where: { id: reservationId },
         include: {
+          items: true,
           invoices: true,
           equipments: {
             include: {
@@ -143,15 +155,41 @@ export async function recordDepositPayment(
         },
       });
 
-      if (wasPending) {
-        for (const eq of reservation.equipments) {
-          if (eq.inventoryItem.availableQty < eq.quantity) {
-            throw new Error(
-              `Stock insuffisant pour "${eq.inventoryItem.name}" (${eq.inventoryItem.availableQty} disponibles, ${eq.quantity} requis).`
-            );
-          }
+      if (wasPending && reservation.equipments.length > 0) {
+        const period = getReservationPeriod(reservation.items);
+        const equipmentIds = reservation.equipments
+          .filter((e) => e.inventoryItem.category === "EQUIPMENT")
+          .map((e) => e.inventoryItemId);
 
-          if (eq.inventoryItem.category === "CONSUMABLE") {
+        const periodAvail =
+          period && equipmentIds.length > 0
+            ? await getEquipmentAvailabilityForPeriod(
+                tx,
+                period.startDate,
+                period.endDate,
+                {
+                  excludeReservationId: reservation.id,
+                  itemIds: equipmentIds,
+                }
+              )
+            : {};
+
+        for (const eq of reservation.equipments) {
+          if (eq.inventoryItem.category === "EQUIPMENT") {
+            const availOnDates =
+              periodAvail[eq.inventoryItemId] ?? eq.inventoryItem.availableQty;
+            if (availOnDates < eq.quantity) {
+              throw new Error(
+                `Disponibilité matériel insuffisante sur ces dates pour "${eq.inventoryItem.name}" (${availOnDates} disponible(s), ${eq.quantity} requis).`
+              );
+            }
+          } else if (eq.inventoryItem.category === "CONSUMABLE") {
+            if (eq.inventoryItem.availableQty < eq.quantity) {
+              throw new Error(
+                `Stock insuffisant pour "${eq.inventoryItem.name}" (${eq.inventoryItem.availableQty} disponibles, ${eq.quantity} requis).`
+              );
+            }
+
             await tx.inventoryItem.update({
               where: { id: eq.inventoryItemId },
               data: {
@@ -215,21 +253,144 @@ export async function recordDepositPayment(
 }
 
 /**
- * Permet de changer manuellement le statut d'une réservation.
+ * Permet de changer manuellement le statut d'une réservation en respectant la machine à états métier :
+ * - Interdit les transitions illégales (ex: CANCELLED -> COMPLETED ou passage direct en COMPLETED sans état des lieux)
+ * - Si une réservation CONFIRMED est annulée (CANCELLED), réintègre les boissons non consommées en stock
+ * - Si une réservation PENDING passe manuellement en CONFIRMED, déduit les boissons du stock.
  */
 export async function updateReservationStatusAction(
   reservationId: string,
   newStatus: ReservationStatus
 ): Promise<ReservationActionResult> {
   try {
-    const updated = await prisma.reservation.update({
-      where: { id: reservationId },
-      data: { status: newStatus },
+    const updated = await runSerializableTransaction(async (tx) => {
+      const reservation = await tx.reservation.findUnique({
+        where: { id: reservationId },
+        include: {
+          items: true,
+          equipments: {
+            include: {
+              inventoryItem: true,
+            },
+          },
+        },
+      });
+
+      if (!reservation) {
+        throw new Error("Réservation introuvable.");
+      }
+
+      if (reservation.status === newStatus) {
+        return reservation;
+      }
+
+      if (!canTransitionManually(reservation.status, newStatus)) {
+        if (newStatus === ReservationStatus.COMPLETED) {
+          throw new Error(
+            "La clôture (COMPLETED) doit obligatoirement être validée depuis l'onglet « Clôture & État des lieux après événement »."
+          );
+        }
+        throw new Error(
+          `Transition de statut non autorisée : ${STATUS_LABELS_FR[reservation.status]} → ${STATUS_LABELS_FR[newStatus]}.`
+        );
+      }
+
+      // Si passage manuel PENDING -> CONFIRMED, vérifier la disponibilité et déduire les consommables
+      if (
+        reservation.status === ReservationStatus.PENDING &&
+        newStatus === ReservationStatus.CONFIRMED
+      ) {
+        const period = getReservationPeriod(reservation.items);
+        const equipmentIds = reservation.equipments
+          .filter((e) => e.inventoryItem.category === "EQUIPMENT")
+          .map((e) => e.inventoryItemId);
+
+        const periodAvail =
+          period && equipmentIds.length > 0
+            ? await getEquipmentAvailabilityForPeriod(
+                tx,
+                period.startDate,
+                period.endDate,
+                {
+                  excludeReservationId: reservation.id,
+                  itemIds: equipmentIds,
+                }
+              )
+            : {};
+
+        for (const eq of reservation.equipments) {
+          if (eq.inventoryItem.category === "EQUIPMENT") {
+            const availOnDates =
+              periodAvail[eq.inventoryItemId] ?? eq.inventoryItem.availableQty;
+            if (availOnDates < eq.quantity) {
+              throw new Error(
+                `Disponibilité matériel insuffisante sur ces dates pour "${eq.inventoryItem.name}" (${availOnDates} disponible(s), ${eq.quantity} requis).`
+              );
+            }
+          } else if (eq.inventoryItem.category === "CONSUMABLE") {
+            if (eq.inventoryItem.availableQty < eq.quantity) {
+              throw new Error(
+                `Stock insuffisant pour "${eq.inventoryItem.name}" (${eq.inventoryItem.availableQty} disponibles, ${eq.quantity} requis).`
+              );
+            }
+
+            await tx.inventoryItem.update({
+              where: { id: eq.inventoryItemId },
+              data: {
+                availableQty: { decrement: eq.quantity },
+                totalQuantity: { decrement: eq.quantity },
+              },
+            });
+
+            await tx.stockMovement.create({
+              data: {
+                inventoryItemId: eq.inventoryItemId,
+                type: StockMovementType.CONSUMPTION,
+                quantity: -Math.abs(eq.quantity),
+                description: `Sortie boissons réservation confirmée #${reservation.reference}`,
+              },
+            });
+          }
+        }
+      }
+
+      // Si annulation d'une réservation CONFIRMED, réintégrer les consommables déjà déduits
+      if (
+        reservation.status === ReservationStatus.CONFIRMED &&
+        newStatus === ReservationStatus.CANCELLED
+      ) {
+        for (const eq of reservation.equipments) {
+          if (eq.inventoryItem.category === "CONSUMABLE" && eq.quantity > 0) {
+            await tx.inventoryItem.update({
+              where: { id: eq.inventoryItemId },
+              data: {
+                availableQty: { increment: eq.quantity },
+                totalQuantity: { increment: eq.quantity },
+              },
+            });
+
+            await tx.stockMovement.create({
+              data: {
+                inventoryItemId: eq.inventoryItemId,
+                type: StockMovementType.CORRECTION,
+                quantity: Math.abs(eq.quantity),
+                description: `Réintégration boissons suite à l'annulation de la réservation #${reservation.reference}`,
+              },
+            });
+          }
+        }
+      }
+
+      return tx.reservation.update({
+        where: { id: reservationId },
+        data: { status: newStatus },
+      });
     });
 
     revalidatePath("/admin/reservations");
     revalidatePath(`/admin/reservations/${reservationId}`);
     revalidatePath(`/admin/reservations/${reservationId}/print`);
+    revalidatePath("/admin/inventory");
     revalidatePath("/admin");
 
     return {
@@ -240,17 +401,21 @@ export async function updateReservationStatusAction(
     console.error("Erreur updateReservationStatusAction:", error);
     return {
       success: false,
-      message: "Erreur lors de la mise à jour du statut.",
+      message:
+        error instanceof Error
+          ? error.message
+          : "Erreur lors de la mise à jour du statut.",
     };
   }
 }
 
 /**
  * COMPTOIR EXPRESS : Ajoute des boissons/liqueurs supplémentaires consommées pendant la fête.
- * Exécuté dans `prisma.$transaction` :
- * 1. Met à jour ou crée l'entrée dans `ReservationEquipment`
- * 2. Déduit le stock de `InventoryItem.availableQty` et `totalQuantity` + crée un `StockMovement` (CONSUMPTION)
- * 3. Recalcule `Reservation.totalAmount` et met à jour la facture (`Invoice.amountDue` & `paymentStatus`).
+ * Exécuté dans `runSerializableTransaction` :
+ * 1. Vérifie que la réservation est bien CONFIRMED ou IN_PROGRESS
+ * 2. Met à jour ou crée l'entrée dans `ReservationEquipment`
+ * 3. Déduit le stock de `InventoryItem.availableQty` et `totalQuantity` + crée un `StockMovement` (CONSUMPTION)
+ * 4. Recalcule `Reservation.totalAmount` et met à jour la facture (`Invoice.amountDue` & `paymentStatus`).
  */
 export async function addExpressBeverageAction(
   formData: FormData
@@ -274,7 +439,7 @@ export async function addExpressBeverageAction(
       };
     }
 
-    const info = await prisma.$transaction(async (tx) => {
+    const info = await runSerializableTransaction(async (tx) => {
       const [reservation, item] = await Promise.all([
         tx.reservation.findUnique({
           where: { id: reservationId },
@@ -287,6 +452,12 @@ export async function addExpressBeverageAction(
 
       if (!reservation) {
         throw new Error("Réservation introuvable.");
+      }
+
+      if (!canAdjustBeverages(reservation.status)) {
+        throw new Error(
+          `L'ajout de boissons au Comptoir Express n'est autorisé que pour une réservation Confirmée ou En cours (statut actuel : ${STATUS_LABELS_FR[reservation.status]}).`
+        );
       }
 
       if (!item || item.category !== "CONSUMABLE") {
@@ -425,7 +596,7 @@ export async function returnUnopenedBeveragesAction(
       };
     }
 
-    const info = await prisma.$transaction(async (tx) => {
+    const info = await runSerializableTransaction(async (tx) => {
       const [reservation, existingLine, item] = await Promise.all([
         tx.reservation.findUnique({
           where: { id: reservationId },
@@ -444,7 +615,17 @@ export async function returnUnopenedBeveragesAction(
         }),
       ]);
 
-      if (!reservation || !existingLine || !item) {
+      if (!reservation) {
+        throw new Error("Réservation introuvable.");
+      }
+
+      if (!canAdjustBeverages(reservation.status)) {
+        throw new Error(
+          `Le retour de boissons non ouvertes n'est autorisé que pour une réservation Confirmée ou En cours (statut actuel : ${STATUS_LABELS_FR[reservation.status]}).`
+        );
+      }
+
+      if (!existingLine || !item) {
         throw new Error("Ligne de boisson introuvable sur cette réservation.");
       }
 
@@ -510,7 +691,11 @@ export async function returnUnopenedBeveragesAction(
         );
         const paid = Number(invoice.amountPaid);
         const newPaymentStatus: PaymentStatus =
-          paid >= newAmountDue && newAmountDue > 0
+          newAmountDue === 0
+            ? paid > 0
+              ? PaymentStatus.PAID
+              : PaymentStatus.UNPAID
+            : paid >= newAmountDue
             ? PaymentStatus.PAID
             : paid > 0
             ? PaymentStatus.PARTIALLY_PAID
@@ -555,7 +740,8 @@ export async function returnUnopenedBeveragesAction(
 }
 
 /**
- * Clôture l'événement après état des lieux contradictoire du matériel dans `prisma.$transaction`.
+ * Clôture l'événement après état des lieux contradictoire du matériel dans `runSerializableTransaction`.
+ * Protégé contre toute double exécution (statut déjà COMPLETED ou rapports existants).
  */
 export async function submitPostEventDamageReport(
   payload: SubmitDamageReportPayload
@@ -568,10 +754,11 @@ export async function submitPostEventDamageReport(
       };
     }
 
-    const settlement = await prisma.$transaction(async (tx) => {
+    const settlement = await runSerializableTransaction(async (tx) => {
       const reservation = await tx.reservation.findUnique({
         where: { id: payload.reservationId },
         include: {
+          damageReports: true,
           equipments: {
             include: {
               inventoryItem: true,
@@ -582,6 +769,21 @@ export async function submitPostEventDamageReport(
 
       if (!reservation) {
         throw new Error("Réservation introuvable en base de données.");
+      }
+
+      if (
+        reservation.status === ReservationStatus.COMPLETED ||
+        reservation.damageReports.length > 0
+      ) {
+        throw new Error(
+          `Cette réservation (#${reservation.reference}) a déjà fait l'objet d'une clôture et d'un état des lieux contradictoire.`
+        );
+      }
+
+      if (!canCloseWithInspection(reservation.status)) {
+        throw new Error(
+          `Impossible de clôturer une réservation au statut « ${STATUS_LABELS_FR[reservation.status]} ». La réservation doit être Confirmée ou En cours.`
+        );
       }
 
       const eqMap = new Map(
@@ -611,6 +813,12 @@ export async function submitPostEventDamageReport(
         }
 
         const item = rentedEntry.inventoryItem;
+        if (item.availableQty < totalIncidentQty) {
+          throw new Error(
+            `Stock disponible insuffisant pour imputer ${totalIncidentQty} casse(s)/perte(s) sur "${item.name}" (${item.availableQty} en stock).`
+          );
+        }
+
         const replacementCostUnit = item.replacementCost
           ? Number(item.replacementCost)
           : Number(item.unitPrice) * 5;

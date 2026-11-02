@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState, useEffect, useTransition } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -79,6 +79,14 @@ export function ReservationDetailClient({
     useState<SerializedReservation>(initialReservation);
   const [catalog, setCatalog] =
     useState<SerializedInventoryItem[]>(consumablesCatalog);
+
+  useEffect(() => {
+    setReservation(initialReservation);
+  }, [initialReservation]);
+
+  useEffect(() => {
+    setCatalog(consumablesCatalog);
+  }, [consumablesCatalog]);
 
   const [activeTab, setActiveTab] = useState<
     "OVERVIEW" | "LOGISTICS_SHEET" | "POST_EVENT_INSPECTION"
@@ -327,7 +335,12 @@ export function ReservationDetailClient({
     startTransition(async () => {
       const res = await addExpressBeverageAction(fd);
 
-      // Mise à jour locale immédiate de l'interface
+      if (!res.success && !usingFallbackData) {
+        setFeedback({ type: "error", text: res.message });
+        return;
+      }
+
+      // Mise à jour locale de l'interface (immédiate en mode connecté ou simulation en mode démo)
       const addedCost = drink.unitPrice * qtyToAdd;
       setCatalog((prev) =>
         prev.map((c) =>
@@ -388,10 +401,9 @@ export function ReservationDetailClient({
 
       setFeedback({
         type: "success",
-        text:
-          res.success
-            ? res.message
-            : `Comptoir Express : +${qtyToAdd} × "${drink.name}" ajoutés (+${formatCurrency(addedCost)}). Stock déduit via StockMovement (CONSUMPTION) et facture recalculée.`,
+        text: res.success
+          ? res.message
+          : `Comptoir Express (Mode Démo) : +${qtyToAdd} × "${drink.name}" ajoutés (+${formatCurrency(addedCost)}). Stock déduit via StockMovement (CONSUMPTION) et facture recalculée.`,
       });
     });
   }
@@ -426,6 +438,12 @@ export function ReservationDetailClient({
 
     startTransition(async () => {
       const res = await returnUnopenedBeveragesAction(fd);
+
+      if (!res.success && !usingFallbackData) {
+        setFeedback({ type: "error", text: res.message });
+        return;
+      }
+
       const creditAmount = line.unitPrice * qtyToReturn;
 
       // Réintègre dans le stock local
@@ -463,8 +481,11 @@ export function ReservationDetailClient({
                   ...inv,
                   amountDue: Math.max(0, inv.amountDue - creditAmount),
                   paymentStatus:
-                    inv.amountPaid >= Math.max(0, inv.amountDue - creditAmount) &&
-                    Math.max(0, inv.amountDue - creditAmount) > 0
+                    Math.max(0, inv.amountDue - creditAmount) === 0
+                      ? inv.amountPaid > 0
+                        ? "PAID"
+                        : "UNPAID"
+                      : inv.amountPaid >= Math.max(0, inv.amountDue - creditAmount)
                       ? "PAID"
                       : inv.amountPaid > 0
                       ? "PARTIALLY_PAID"
@@ -479,16 +500,28 @@ export function ReservationDetailClient({
 
       setFeedback({
         type: "success",
-        text:
-          res.success
-            ? res.message
-            : `Retour enregistré : ${qtyToReturn} × "${line.name}" réintégrés dans InventoryItem.availableQty (StockMovement CORRECTION) et -${formatCurrency(creditAmount)} déduits de la facture finale.`,
+        text: res.success
+          ? res.message
+          : `Retour enregistré (Mode Démo) : ${qtyToReturn} × "${line.name}" réintégrés dans InventoryItem.availableQty (StockMovement CORRECTION) et -${formatCurrency(creditAmount)} déduits de la facture finale.`,
       });
     });
   }
 
+  const isInspectionAlreadyClosed =
+    reservation.status === "COMPLETED" ||
+    reservation.damageReports.length > 0 ||
+    validatedSettlement !== null;
+
   function handleDamageReportSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (isInspectionAlreadyClosed) {
+      setFeedback({
+        type: "error",
+        text: "Cet événement a déjà été clôturé avec un état des lieux validé.",
+      });
+      return;
+    }
+
     if (hasInvalidRow) {
       setFeedback({
         type: "error",
@@ -511,11 +544,12 @@ export function ReservationDetailClient({
       });
 
       if (result.success || usingFallbackData) {
+        setReservation((prev) => ({ ...prev, status: "COMPLETED" }));
         setFeedback({
           type: "success",
-          text:
-            result.message ||
-            "État des lieux validé : DamageReport créé, stock déduit et caution calculée.",
+          text: result.success
+            ? result.message
+            : "État des lieux validé (Mode Démo) : DamageReport créé, stock déduit et caution calculée.",
         });
         setValidatedSettlement({
           totalDamageAmount:
@@ -1290,7 +1324,7 @@ export function ReservationDetailClient({
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
-                  disabled={isPending || reservation.status === "IN_PROGRESS"}
+                  disabled={isPending || reservation.status !== "CONFIRMED"}
                   onClick={() => handleStatusChange("IN_PROGRESS")}
                   className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-blue-50 text-xs font-semibold text-slate-700 disabled:opacity-40"
                 >
@@ -1306,7 +1340,11 @@ export function ReservationDetailClient({
                 </button>
                 <button
                   type="button"
-                  disabled={isPending || reservation.status === "CANCELLED"}
+                  disabled={
+                    isPending ||
+                    (reservation.status !== "PENDING" &&
+                      reservation.status !== "CONFIRMED")
+                  }
                   onClick={() => handleStatusChange("CANCELLED")}
                   className="px-3 py-2 rounded-xl border border-red-200 hover:bg-red-50 text-xs font-semibold text-red-700 disabled:opacity-40"
                 >
@@ -1609,12 +1647,19 @@ export function ReservationDetailClient({
 
                 <button
                   type="submit"
-                  disabled={isPending || hasInvalidRow}
+                  disabled={
+                    isPending ||
+                    hasInvalidRow ||
+                    isInspectionAlreadyClosed ||
+                    !isConfirmedOrInProgress
+                  }
                   className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-sm shadow-sm transition-colors"
                 >
                   <FileWarning className="w-4 h-4" />
                   <span>
-                    {isPending
+                    {isInspectionAlreadyClosed
+                      ? "État des Lieux déjà clôturé ✓"
+                      : isPending
                       ? "Exécution de la transaction Prisma..."
                       : "Valider l'État des Lieux, Déduire du Stock & Clôturer"}
                   </span>

@@ -1,8 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { ResourceStatus, ResourceType } from "@prisma/client";
+import {
+  ReservationStatus,
+  ResourceStatus,
+  ResourceType,
+} from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { runSerializableTransaction } from "@/lib/transactions";
 
 export type ResourceActionState = {
   success: boolean;
@@ -162,15 +167,21 @@ export async function createResourceBlock(
       };
     }
 
-    await prisma.$transaction(async (tx) => {
-      // Vérifie qu'aucune réservation confirmée ou en cours ne chevauche ce blocage
+    await runSerializableTransaction(async (tx) => {
+      // Vérifie qu'aucune réservation active (PENDING, CONFIRMED ou IN_PROGRESS) ne chevauche ce blocage
       const conflictingReservation = await tx.reservationItem.findFirst({
         where: {
           resourceId,
           startDate: { lt: endDate },
           endDate: { gt: startDate },
           reservation: {
-            status: { in: ["CONFIRMED", "IN_PROGRESS"] },
+            status: {
+              in: [
+                ReservationStatus.PENDING,
+                ReservationStatus.CONFIRMED,
+                ReservationStatus.IN_PROGRESS,
+              ],
+            },
           },
         },
         include: { reservation: true },
@@ -178,7 +189,7 @@ export async function createResourceBlock(
 
       if (conflictingReservation) {
         throw new Error(
-          `Conflit détecté avec la réservation confirmée #${conflictingReservation.reservation.reference}.`
+          `Conflit détecté avec la réservation #${conflictingReservation.reservation.reference} (${conflictingReservation.reservation.status}).`
         );
       }
 
