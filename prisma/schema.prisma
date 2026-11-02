@@ -1,0 +1,255 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum Role {
+  CLIENT
+  RECEPTIONIST
+  STOCK_MANAGER
+  ADMIN
+}
+
+enum ResourceType {
+  VENUE
+  ROOM
+}
+
+enum ResourceStatus {
+  AVAILABLE
+  OCCUPIED
+  MAINTENANCE
+  CLEANING
+}
+
+enum InventoryCategory {
+  EQUIPMENT
+  CONSUMABLE
+}
+
+enum StockMovementType {
+  RESTOCK
+  CONSUMPTION
+  DAMAGE
+  CORRECTION
+}
+
+enum ReservationStatus {
+  PENDING
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  MOBILE_MONEY
+  CREDIT_CARD
+  BANK_TRANSFER
+}
+
+// ==========================================
+// MODELS
+// ==========================================
+
+model User {
+  id           String   @id @default(cuid())
+  firstName    String
+  lastName     String
+  email        String   @unique
+  phone        String
+  passwordHash String
+  role         Role     @default(CLIENT)
+  isCompany    Boolean  @default(false)
+  companyName  String?
+  taxId        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  reservations Reservation[]
+  invoices     Invoice[]
+
+  @@index([email])
+  @@index([role])
+}
+
+model Resource {
+  id          String         @id @default(cuid())
+  name        String         @unique
+  type        ResourceType
+  description String         @db.Text
+  capacity    Int
+  basePrice   Decimal        @db.Decimal(12, 2)
+  status      ResourceStatus @default(AVAILABLE)
+  images      String[]
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  blocks           ResourceBlock[]
+  reservationItems ReservationItem[]
+
+  @@index([type, status])
+}
+
+model ResourceBlock {
+  id         String   @id @default(cuid())
+  resourceId String
+  startDate  DateTime
+  endDate    DateTime
+  reason     String
+  createdAt  DateTime @default(now())
+
+  resource Resource @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+  @@index([resourceId, startDate, endDate])
+}
+
+model InventoryItem {
+  id              String            @id @default(cuid())
+  name            String            @unique
+  category        InventoryCategory
+  unitPrice       Decimal           @db.Decimal(12, 2)
+  replacementCost Decimal?          @db.Decimal(12, 2)
+  totalQuantity   Int
+  availableQty    Int
+  minStockAlert   Int               @default(10)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  stockMovements        StockMovement[]
+  reservationEquipments ReservationEquipment[]
+  damageReports         DamageReport[]
+
+  @@index([category])
+}
+
+model StockMovement {
+  id              String            @id @default(cuid())
+  inventoryItemId String
+  type            StockMovementType
+  quantity        Int
+  description     String?
+  createdAt       DateTime          @default(now())
+
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@index([inventoryItemId, createdAt])
+}
+
+model Reservation {
+  id          String            @id @default(cuid())
+  reference   String            @unique
+  userId      String
+  status      ReservationStatus @default(PENDING)
+  totalAmount Decimal           @db.Decimal(12, 2)
+  depositPaid Decimal           @default(0) @db.Decimal(12, 2)
+  cautionPaid Decimal           @default(0) @db.Decimal(12, 2)
+  notes       String?           @db.Text
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  user          User                   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  items         ReservationItem[]
+  equipments    ReservationEquipment[]
+  damageReports DamageReport[]
+  invoices      Invoice[]
+
+  @@index([userId])
+  @@index([status])
+  @@index([reference])
+}
+
+model ReservationItem {
+  id            String   @id @default(cuid())
+  reservationId String
+  resourceId    String
+  startDate     DateTime
+  endDate       DateTime
+  price         Decimal  @db.Decimal(12, 2)
+
+  reservation Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  resource    Resource    @relation(fields: [resourceId], references: [id], onDelete: Restrict)
+
+  @@index([resourceId, startDate, endDate])
+  @@index([reservationId])
+}
+
+model ReservationEquipment {
+  id              String  @id @default(cuid())
+  reservationId   String
+  inventoryItemId String
+  quantity        Int
+  unitPrice       Decimal @db.Decimal(12, 2)
+
+  reservation   Reservation   @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+
+  @@unique([reservationId, inventoryItemId])
+  @@index([inventoryItemId])
+}
+
+model DamageReport {
+  id              String   @id @default(cuid())
+  reservationId   String
+  inventoryItemId String
+  brokenQty       Int      @default(0)
+  lostQty         Int      @default(0)
+  deductedAmount  Decimal  @db.Decimal(12, 2)
+  notes           String?  @db.Text
+  createdAt       DateTime @default(now())
+
+  reservation   Reservation   @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+
+  @@index([reservationId])
+  @@index([inventoryItemId])
+}
+
+model Invoice {
+  id            String        @id @default(cuid())
+  invoiceNumber String        @unique
+  reservationId String
+  userId        String
+  amountDue     Decimal       @db.Decimal(12, 2)
+  amountPaid    Decimal       @default(0) @db.Decimal(12, 2)
+  paymentStatus PaymentStatus @default(UNPAID)
+  issuedAt      DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  reservation Reservation @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  user        User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  payments    Payment[]
+
+  @@index([reservationId])
+  @@index([userId])
+  @@index([paymentStatus])
+}
+
+model Payment {
+  id            String        @id @default(cuid())
+  invoiceId     String
+  amount        Decimal       @db.Decimal(12, 2)
+  paymentMethod PaymentMethod
+  reference     String?
+  paidAt        DateTime      @default(now())
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+}

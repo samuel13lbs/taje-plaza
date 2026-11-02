@@ -1,0 +1,212 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { ResourceStatus, ResourceType } from "@prisma/client";
+import prisma from "@/lib/prisma";
+
+export type ResourceActionState = {
+  success: boolean;
+  message: string;
+};
+
+/**
+ * Met à jour le statut opérationnel d'une salle ou d'une chambre
+ * (AVAILABLE, OCCUPIED, CLEANING, MAINTENANCE).
+ */
+export async function updateResourceStatus(
+  resourceId: string,
+  newStatus: ResourceStatus
+): Promise<ResourceActionState> {
+  try {
+    if (!resourceId) {
+      return { success: false, message: "Identifiant de ressource manquant." };
+    }
+
+    const validStatuses: ResourceStatus[] = [
+      ResourceStatus.AVAILABLE,
+      ResourceStatus.OCCUPIED,
+      ResourceStatus.CLEANING,
+      ResourceStatus.MAINTENANCE,
+    ];
+
+    if (!validStatuses.includes(newStatus)) {
+      return { success: false, message: "Statut de ressource invalide." };
+    }
+
+    const updated = await prisma.resource.update({
+      where: { id: resourceId },
+      data: { status: newStatus },
+    });
+
+    revalidatePath("/admin/resources");
+    revalidatePath("/admin");
+
+    return {
+      success: true,
+      message: `Statut de "${updated.name}" mis à jour avec succès.`,
+    };
+  } catch (error: unknown) {
+    console.error("Erreur updateResourceStatus:", error);
+    return {
+      success: false,
+      message: "Impossible de modifier le statut de la ressource.",
+    };
+  }
+}
+
+/**
+ * Ajoute une nouvelle ressource (Grande Salle ou Chambre/Suite équipée).
+ */
+export async function createResource(
+  formData: FormData
+): Promise<ResourceActionState> {
+  try {
+    const name = (formData.get("name") as string)?.trim();
+    const type = formData.get("type") as ResourceType;
+    const description = (formData.get("description") as string)?.trim();
+    const capacity = parseInt(formData.get("capacity") as string, 10);
+    const basePrice = parseFloat(formData.get("basePrice") as string);
+    const status =
+      (formData.get("status") as ResourceStatus) || ResourceStatus.AVAILABLE;
+    const imageUrl = (formData.get("imageUrl") as string)?.trim();
+
+    if (!name || !description) {
+      return {
+        success: false,
+        message: "Le nom et la description sont obligatoires.",
+      };
+    }
+
+    if (type !== ResourceType.VENUE && type !== ResourceType.ROOM) {
+      return { success: false, message: "Type de ressource invalide." };
+    }
+
+    if (isNaN(capacity) || capacity <= 0) {
+      return {
+        success: false,
+        message: "La capacité doit être un nombre supérieur à 0.",
+      };
+    }
+
+    if (isNaN(basePrice) || basePrice < 0) {
+      return {
+        success: false,
+        message: "Le tarif de base doit être un montant valide.",
+      };
+    }
+
+    await prisma.resource.create({
+      data: {
+        name,
+        type,
+        description,
+        capacity,
+        basePrice,
+        status,
+        images: imageUrl
+          ? [imageUrl]
+          : [
+              type === ResourceType.VENUE
+                ? "https://images.unsplash.com/photo-1519167758481-83f550bb49b3?auto=format&fit=crop&w=1200&q=80"
+                : "https://images.unsplash.com/photo-1631049307264-da0ec9d70304?auto=format&fit=crop&w=1200&q=80",
+            ],
+      },
+    });
+
+    revalidatePath("/admin/resources");
+    revalidatePath("/admin");
+
+    return {
+      success: true,
+      message: `La ressource "${name}" a été créée avec succès.`,
+    };
+  } catch (error: unknown) {
+    console.error("Erreur createResource:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error && error.message.includes("Unique constraint")
+          ? "Une salle ou chambre avec ce nom existe déjà."
+          : "Erreur lors de la création de la ressource.",
+    };
+  }
+}
+
+/**
+ * Programme un blocage de maintenance ou d'indisponibilité sur une ressource
+ * pour empêcher tout surbooking sur la période.
+ */
+export async function createResourceBlock(
+  formData: FormData
+): Promise<ResourceActionState> {
+  try {
+    const resourceId = formData.get("resourceId") as string;
+    const startDateRaw = formData.get("startDate") as string;
+    const endDateRaw = formData.get("endDate") as string;
+    const reason = (formData.get("reason") as string)?.trim();
+
+    if (!resourceId || !startDateRaw || !endDateRaw || !reason) {
+      return {
+        success: false,
+        message: "Tous les champs du blocage de maintenance sont requis.",
+      };
+    }
+
+    const startDate = new Date(startDateRaw);
+    const endDate = new Date(endDateRaw);
+
+    if (endDate <= startDate) {
+      return {
+        success: false,
+        message: "La date de fin doit être postérieure à la date de début.",
+      };
+    }
+
+    await prisma.$transaction(async (tx) => {
+      // Vérifie qu'aucune réservation confirmée ou en cours ne chevauche ce blocage
+      const conflictingReservation = await tx.reservationItem.findFirst({
+        where: {
+          resourceId,
+          startDate: { lt: endDate },
+          endDate: { gt: startDate },
+          reservation: {
+            status: { in: ["CONFIRMED", "IN_PROGRESS"] },
+          },
+        },
+        include: { reservation: true },
+      });
+
+      if (conflictingReservation) {
+        throw new Error(
+          `Conflit détecté avec la réservation confirmée #${conflictingReservation.reservation.reference}.`
+        );
+      }
+
+      await tx.resourceBlock.create({
+        data: {
+          resourceId,
+          startDate,
+          endDate,
+          reason,
+        },
+      });
+    });
+
+    revalidatePath("/admin/resources");
+    revalidatePath("/admin");
+
+    return {
+      success: true,
+      message: "Période de maintenance / blocage enregistrée avec succès.",
+    };
+  } catch (error: unknown) {
+    console.error("Erreur createResourceBlock:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Erreur lors de l'enregistrement du blocage.",
+    };
+  }
+}
