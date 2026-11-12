@@ -33,6 +33,7 @@ import {
   checkResourcesAvailability,
   submitPublicBooking,
 } from "@/app/(public)/booking/actions";
+import { calculateResourceStayPricing } from "@/lib/pricing";
 import { cn, formatCurrency } from "@/lib/utils";
 
 interface BookingWizardProps {
@@ -321,11 +322,20 @@ export function BookingWizard({
   }
 
   // Calculs financiers pour l'Étape 3 et la barre latérale
+  function getResourcePricing(r: SerializedResource) {
+    return calculateResourceStayPricing({
+      startDate,
+      endDate,
+      basePrice: r.basePrice,
+      weekendPrice: r.weekendPrice,
+    });
+  }
+
   const selectedResources = resources.filter((r) =>
     selectedResourceIds.includes(r.id)
   );
   const resourcesSubtotal = selectedResources.reduce(
-    (sum, r) => sum + r.basePrice * durationDays,
+    (sum, r) => sum + getResourcePricing(r).totalPrice,
     0
   );
 
@@ -743,6 +753,13 @@ export function BookingWizard({
                     const avail = availabilities[res.id];
                     const isAvailable = avail ? avail.isAvailable : true;
                     const isSelected = selectedResourceIds.includes(res.id);
+                    const pricing = getResourcePricing(res);
+                    const displayedUnitRate =
+                      pricing.hasWeekendRateApplied &&
+                      pricing.weekdayCount === 0 &&
+                      pricing.weekendPrice !== null
+                        ? pricing.weekendPrice
+                        : res.basePrice;
 
                     return (
                       <div
@@ -774,6 +791,11 @@ export function BookingWizard({
                                 <Users className="w-3 h-3" />
                                 {res.capacity} pers.
                               </span>
+                              {pricing.hasWeekendRateApplied && (
+                                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                  Tarif Week-end (Ven–Dim)
+                                </span>
+                              )}
                               {isAvailable ? (
                                 <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
                                   Disponible
@@ -792,12 +814,23 @@ export function BookingWizard({
 
                         <div className="text-right shrink-0 pl-9 sm:pl-0">
                           <span className="text-base font-extrabold text-slate-900 block">
-                            {formatCurrency(res.basePrice)}
+                            {pricing.hasWeekendRateApplied &&
+                            pricing.weekdayCount > 0
+                              ? formatCurrency(pricing.totalPrice)
+                              : `${formatCurrency(displayedUnitRate)} / j.`}
                           </span>
-                          <span className="text-[11px] text-slate-500">
-                            soit {formatCurrency(res.basePrice * durationDays)}{" "}
-                            pour {durationDays} j.
+                          <span className="text-[11px] text-slate-500 block">
+                            {pricing.hasWeekendRateApplied &&
+                            pricing.weekdayCount > 0
+                              ? `${pricing.weekdayCount}j sem. + ${pricing.weekendDayCount}j WE`
+                              : `soit ${formatCurrency(pricing.totalPrice)} pour ${durationDays} j.`}
                           </span>
+                          {res.weekendPrice !== null &&
+                            !pricing.hasWeekendRateApplied && (
+                              <span className="text-[10px] font-semibold text-amber-700 block">
+                                Ven–Dim : {formatCurrency(res.weekendPrice)}
+                              </span>
+                            )}
                         </div>
                       </div>
                     );
@@ -1178,22 +1211,51 @@ export function BookingWizard({
                   1. Location d&apos;Espaces &amp; Hébergements
                 </h3>
                 <div className="rounded-2xl border border-slate-200 divide-y divide-slate-200">
-                  {selectedResources.map((r) => (
-                    <div
-                      key={r.id}
-                      className="p-4 flex items-center justify-between text-sm"
-                    >
-                      <div>
-                        <p className="font-bold text-slate-900">{r.name}</p>
-                        <p className="text-xs text-slate-500">
-                          {formatCurrency(r.basePrice)} × {durationDays} j.
-                        </p>
+                  {selectedResources.map((r) => {
+                    const pricing = getResourcePricing(r);
+                    return (
+                      <div
+                        key={r.id}
+                        className="p-4 flex items-center justify-between text-sm"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-bold text-slate-900">{r.name}</p>
+                            {pricing.hasWeekendRateApplied && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                Tarif Week-end
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {pricing.hasWeekendRateApplied &&
+                            pricing.weekendPrice !== null ? (
+                              pricing.weekdayCount > 0 ? (
+                                <>
+                                  {pricing.weekdayCount} j. semaine (
+                                  {formatCurrency(r.basePrice)}) +{" "}
+                                  {pricing.weekendDayCount} j. week-end (
+                                  {formatCurrency(pricing.weekendPrice)})
+                                </>
+                              ) : (
+                                <>
+                                  {formatCurrency(pricing.weekendPrice)} ×{" "}
+                                  {durationDays} j. (Ven–Dim)
+                                </>
+                              )
+                            ) : (
+                              <>
+                                {formatCurrency(r.basePrice)} × {durationDays} j.
+                              </>
+                            )}
+                          </p>
+                        </div>
+                        <span className="font-bold text-slate-900">
+                          {formatCurrency(pricing.totalPrice)}
+                        </span>
                       </div>
-                      <span className="font-bold text-slate-900">
-                        {formatCurrency(r.basePrice * durationDays)}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 

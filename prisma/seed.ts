@@ -97,6 +97,7 @@ async function main() {
         "Grande salle de réception climatisée et modulable pour mariages, galas et célébrations d'envergure. Comprend une estrade d'honneur, un éclairage architectural LED, une loge mariés privée et un office traiteur.",
       capacity: 500,
       basePrice: 750000,
+      weekendPrice: 950000,
       status: ResourceStatus.AVAILABLE,
       images: [
         "https://images.unsplash.com/photo-1519167758481-83f550bb49b3?auto=format&fit=crop&w=1200&q=80",
@@ -110,6 +111,7 @@ async function main() {
         "Appartement-suite haut standing comprenant une chambre spacieuse (lit King Size), un salon privé climatisé avec coin repas et TV Smart, ainsi qu'une salle de douche moderne à l'italienne avec eau chaude.",
       capacity: 2,
       basePrice: 65000,
+      weekendPrice: 80000,
       status: ResourceStatus.AVAILABLE,
       images: [
         "https://images.unsplash.com/photo-1631049307264-da0ec9d70304?auto=format&fit=crop&w=1200&q=80",
@@ -122,6 +124,7 @@ async function main() {
         "Hébergement tout confort pour courts et moyens séjours : chambre insonorisée, salon lumineux aménagé pour la détente ou le travail, et salle de douche privative complète.",
       capacity: 2,
       basePrice: 65000,
+      weekendPrice: 80000,
       status: ResourceStatus.AVAILABLE,
       images: [
         "https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&w=1200&q=80",
@@ -134,6 +137,7 @@ async function main() {
         "Suite familiale et nuptiale avec grande chambre principale, vaste salon panoramique avec canapé convertible et salle de douche contemporaine double vasque. Idéale pour les mariés ou séjours prolongés.",
       capacity: 4,
       basePrice: 85000,
+      weekendPrice: 105000,
       status: ResourceStatus.AVAILABLE,
       images: [
         "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&w=1200&q=80",

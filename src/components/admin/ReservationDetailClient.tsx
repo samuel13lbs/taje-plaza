@@ -31,6 +31,8 @@ import {
   Trash2,
   Pencil,
   Lock,
+  MessageCircle,
+  ExternalLink,
 } from "lucide-react";
 import { ReservationStatus } from "@prisma/client";
 import {
@@ -48,6 +50,13 @@ import {
   deleteReservationAction,
 } from "@/app/admin/reservations/actions";
 import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
+import {
+  buildWhatsAppClosureSummaryMessage,
+  buildWhatsAppDepositConfirmationMessage,
+  buildWhatsAppQuoteRequestMessage,
+  buildWhatsAppUrl,
+  formatWhatsAppPhone,
+} from "@/lib/whatsapp";
 import { cn, formatCurrency } from "@/lib/utils";
 
 interface ReservationDetailClientProps {
@@ -214,6 +223,73 @@ export function ReservationDetailClient({
     effectiveDamageTotal - reservation.cautionPaid
   );
   const hasInvalidRow = liveDamageCalculation.some((l) => l.hasOverflow);
+
+  // =========================================================================
+  // BOUTONS D'ACTION RAPIDE WHATSAPP (a: Devis/Acompte, b: Reçu, c: Clôture)
+  // =========================================================================
+  const whatsappCleanPhone = formatWhatsAppPhone(reservation.user.phone);
+  const whatsappBaseCtx = {
+    reference: reservation.reference,
+    clientName: `${reservation.user.firstName} ${reservation.user.lastName}`,
+    companyName: reservation.user.companyName,
+    resources: reservation.items.map((item) => ({
+      name: item.resourceName,
+      price: item.price,
+    })),
+    startDate: firstItem?.startDate ?? null,
+    endDate: firstItem?.endDate ?? null,
+    totalAmount: reservation.totalAmount,
+    depositPaid: reservation.depositPaid,
+    cautionPaid: reservation.cautionPaid,
+    equipmentsCount: reservation.equipments.length,
+  };
+
+  const closureDamageAmount = validatedSettlement
+    ? validatedSettlement.totalDamageAmount
+    : reservation.damageReports.length > 0
+    ? previouslyDeductedTotal
+    : currentDraftDamageTotal;
+  const closureCautionToRefund = validatedSettlement
+    ? validatedSettlement.cautionToRefund
+    : Math.max(0, reservation.cautionPaid - closureDamageAmount);
+  const closureExtraDue = validatedSettlement
+    ? validatedSettlement.extraBalanceDue
+    : Math.max(0, closureDamageAmount - reservation.cautionPaid);
+  const closureDamageDetails =
+    reservation.damageReports.length > 0
+      ? reservation.damageReports.map((dr) => ({
+          itemName: dr.itemName,
+          brokenQty: dr.brokenQty,
+          lostQty: dr.lostQty,
+          deductedAmount: dr.deductedAmount,
+        }))
+      : liveDamageCalculation
+          .filter((l) => l.totalIncident > 0)
+          .map((l) => ({
+            itemName: l.eq.name,
+            brokenQty: l.brokenQty,
+            lostQty: l.lostQty,
+            deductedAmount: l.deductedAmount,
+          }));
+
+  const whatsappQuoteUrl = buildWhatsAppUrl(
+    reservation.user.phone,
+    buildWhatsAppQuoteRequestMessage(whatsappBaseCtx)
+  );
+  const whatsappDepositUrl = buildWhatsAppUrl(
+    reservation.user.phone,
+    buildWhatsAppDepositConfirmationMessage(whatsappBaseCtx)
+  );
+  const whatsappClosureUrl = buildWhatsAppUrl(
+    reservation.user.phone,
+    buildWhatsAppClosureSummaryMessage({
+      ...whatsappBaseCtx,
+      totalDamageAmount: closureDamageAmount,
+      cautionToRefund: closureCautionToRefund,
+      extraBalanceDue: closureExtraDue,
+      damageDetails: closureDamageDetails,
+    })
+  );
 
   function updateInspectionField(
     inventoryItemId: string,
@@ -895,6 +971,103 @@ export function ReservationDetailClient({
                   {reservation.notes}
                 </div>
               )}
+            </div>
+
+            {/* =============================================================== */}
+            {/* OPTIMISATION COMMERCIALE #2 : BOUTONS D'ACTION RAPIDE WHATSAPP  */}
+            {/* =============================================================== */}
+            <div className="no-print bg-emerald-50/70 rounded-2xl border border-emerald-200 p-5 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
+                    <MessageCircle className="w-4 h-4 text-emerald-600" />
+                    Relation Client Express (WhatsApp)
+                  </span>
+                  <h3 className="text-sm font-bold text-slate-900 mt-0.5">
+                    Actions Rapides WhatsApp — Messages Pré-remplis
+                  </h3>
+                </div>
+                {whatsappCleanPhone ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-emerald-200 text-[11px] font-mono font-bold text-emerald-800 self-start sm:self-center">
+                    wa.me/{whatsappCleanPhone}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-100 text-[11px] font-semibold text-red-700">
+                    Numéro client invalide pour WhatsApp
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {[
+                  {
+                    key: "quote",
+                    url: whatsappQuoteUrl,
+                    title: "Confirmer la demande & Demander l'acompte",
+                    subtitle: `Devis ${formatCurrency(reservation.totalAmount)} • Réf. ${reservation.reference}`,
+                    accent:
+                      "bg-white hover:bg-emerald-600 hover:text-white border-emerald-300 text-slate-900 group",
+                  },
+                  {
+                    key: "deposit",
+                    url: whatsappDepositUrl,
+                    title: "Confirmer la réception de l'acompte",
+                    subtitle: `Solde ${formatCurrency(remainingBalance)} • Caution ${formatCurrency(reservation.cautionPaid)}`,
+                    accent:
+                      "bg-white hover:bg-emerald-600 hover:text-white border-emerald-300 text-slate-900 group",
+                  },
+                  {
+                    key: "closure",
+                    url: whatsappClosureUrl,
+                    title: "Envoyer le bilan de clôture & restitution de caution",
+                    subtitle: `Caution à restituer : ${formatCurrency(closureCautionToRefund)}`,
+                    accent:
+                      "bg-emerald-600 hover:bg-emerald-700 border-emerald-700 text-white group",
+                  },
+                ].map((btn) =>
+                  btn.url ? (
+                    <a
+                      key={btn.key}
+                      href={btn.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={cn(
+                        "p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2 shadow-sm",
+                        btn.accent
+                      )}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider opacity-85">
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            Envoyer sur WhatsApp
+                          </span>
+                          <ExternalLink className="w-3.5 h-3.5 opacity-75 shrink-0" />
+                        </div>
+                        <p className="text-xs font-bold leading-snug">
+                          {btn.title}
+                        </p>
+                      </div>
+                      <p className="text-[11px] opacity-80 truncate">
+                        {btn.subtitle}
+                      </p>
+                    </a>
+                  ) : (
+                    <div
+                      key={btn.key}
+                      className="p-3.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-400 opacity-70 cursor-not-allowed flex flex-col justify-between gap-2"
+                    >
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider block">
+                          Envoyer sur WhatsApp
+                        </span>
+                        <p className="text-xs font-bold mt-1">{btn.title}</p>
+                      </div>
+                      <p className="text-[11px]">Numéro requis</p>
+                    </div>
+                  )
+                )}
+              </div>
             </div>
 
             {/* =============================================================== */}
@@ -1729,6 +1902,23 @@ export function ReservationDetailClient({
                   </span>
                 </div>
               </div>
+
+              {whatsappClosureUrl && (
+                <div className="pt-2 flex justify-end">
+                  <a
+                    href={whatsappClosureUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>
+                      Envoyer le bilan de clôture &amp; restitution sur WhatsApp
+                    </span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              )}
             </div>
           )}
 

@@ -1,5 +1,11 @@
 import { Prisma, ReservationStatus, Role } from "@prisma/client";
 import { getEquipmentAvailabilityForPeriod } from "@/lib/equipment-availability";
+import {
+  computeDurationDays,
+  calculateResourceStayPricing,
+} from "@/lib/pricing";
+
+export { computeDurationDays };
 
 export interface CreateReservationLineInput {
   inventoryItemId: string;
@@ -35,15 +41,6 @@ export interface CreateReservationTxOutput {
   reference: string;
   totalAmount: number;
   cautionAmount: number;
-}
-
-/**
- * Calcule le nombre de jours/nuits facturés entre deux dates (minimum 1).
- */
-export function computeDurationDays(start: Date, end: Date): number {
-  const diffMs = end.getTime() - start.getTime();
-  const days = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-  return Math.max(1, days);
 }
 
 /**
@@ -197,10 +194,16 @@ export async function executeCreateReservationInTx(
     }
   }
 
-  // 3. Calcul du montant de location des espaces selon les tarifs officiels
+  // 3. Calcul du montant de location des espaces selon les tarifs officiels (Semaine vs Week-end)
   let resourcesTotalAmount = 0;
   const reservationItemsData = resources.map((res) => {
-    const linePrice = Number(res.basePrice) * durationDays;
+    const pricing = calculateResourceStayPricing({
+      startDate,
+      endDate,
+      basePrice: Number(res.basePrice),
+      weekendPrice: res.weekendPrice ? Number(res.weekendPrice) : null,
+    });
+    const linePrice = pricing.totalPrice;
     resourcesTotalAmount += linePrice;
     return {
       resourceId: res.id,

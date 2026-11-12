@@ -79,6 +79,8 @@ export async function createResource(
     const description = (formData.get("description") as string)?.trim();
     const capacity = parseInt(formData.get("capacity") as string, 10);
     const basePrice = parseFloat(formData.get("basePrice") as string);
+    const weekendPriceRaw = (formData.get("weekendPrice") as string)?.trim();
+    const weekendPrice = weekendPriceRaw ? parseFloat(weekendPriceRaw) : null;
     const status =
       (formData.get("status") as ResourceStatus) || ResourceStatus.AVAILABLE;
     const imageUrl = (formData.get("imageUrl") as string)?.trim();
@@ -108,6 +110,13 @@ export async function createResource(
       };
     }
 
+    if (weekendPrice !== null && (isNaN(weekendPrice) || weekendPrice < 0)) {
+      return {
+        success: false,
+        message: "Le tarif week-end doit être un montant valide.",
+      };
+    }
+
     await prisma.resource.create({
       data: {
         name,
@@ -115,6 +124,7 @@ export async function createResource(
         description,
         capacity,
         basePrice,
+        weekendPrice,
         status,
         images: imageUrl
           ? [imageUrl]
@@ -163,6 +173,8 @@ export async function updateResourcePricingAction(
     const description = (formData.get("description") as string)?.trim();
     const capacity = parseInt(formData.get("capacity") as string, 10);
     const basePrice = parseFloat(formData.get("basePrice") as string);
+    const weekendPriceRaw = (formData.get("weekendPrice") as string)?.trim();
+    const weekendPrice = weekendPriceRaw ? parseFloat(weekendPriceRaw) : null;
 
     if (!resourceId || !name || !description) {
       return {
@@ -185,6 +197,13 @@ export async function updateResourcePricingAction(
       };
     }
 
+    if (weekendPrice !== null && (isNaN(weekendPrice) || weekendPrice < 0)) {
+      return {
+        success: false,
+        message: "Le tarif week-end doit être un montant valide.",
+      };
+    }
+
     const updated = await prisma.resource.update({
       where: { id: resourceId },
       data: {
@@ -192,6 +211,7 @@ export async function updateResourcePricingAction(
         description,
         capacity,
         basePrice,
+        weekendPrice,
       },
     });
 

@@ -46,6 +46,7 @@ export default async function PublicHomePage() {
       description: r.description,
       capacity: r.capacity,
       basePrice: Number(r.basePrice),
+      weekendPrice: r.weekendPrice ? Number(r.weekendPrice) : null,
       status: r.status,
       images: r.images,
       blocks: [],
@@ -213,17 +214,24 @@ export default async function PublicHomePage() {
 
             <div className="lg:col-span-5 p-8 lg:p-10 flex flex-col justify-between space-y-6">
               <div className="space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex items-start justify-between gap-3">
                   <span className="text-xs font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
                     Réservation directe en ligne
                   </span>
-                  <span className="text-2xl font-extrabold text-slate-900">
-                    {formatCurrency(venue.basePrice)}
-                    <span className="text-xs font-normal text-slate-500">
-                      {" "}
-                      / jour
+                  <div className="text-right">
+                    <span className="text-2xl font-extrabold text-slate-900">
+                      {formatCurrency(venue.basePrice)}
+                      <span className="text-xs font-normal text-slate-500">
+                        {" "}
+                        / jour
+                      </span>
                     </span>
-                  </span>
+                    {venue.weekendPrice !== null && (
+                      <span className="block text-[11px] font-semibold text-amber-700">
+                        Week-end (Ven–Dim) : {formatCurrency(venue.weekendPrice)}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <h3 className="text-2xl font-bold text-slate-900">
@@ -360,7 +368,7 @@ export default async function PublicHomePage() {
                 </div>
               </div>
 
-              <div className="p-6 pt-4 border-t border-slate-100 flex items-center justify-between">
+              <div className="p-6 pt-4 border-t border-slate-100 flex items-center justify-between gap-2">
                 <div>
                   <span className="text-[11px] uppercase tracking-wider text-slate-400 block">
                     Tarif par nuitée
@@ -368,6 +376,11 @@ export default async function PublicHomePage() {
                   <span className="text-xl font-extrabold text-slate-900">
                     {formatCurrency(room.basePrice)}
                   </span>
+                  {room.weekendPrice !== null && (
+                    <span className="block text-[11px] font-semibold text-amber-700">
+                      Ven–Dim : {formatCurrency(room.weekendPrice)}
+                    </span>
+                  )}
                 </div>
 
                 <Link

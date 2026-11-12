@@ -390,6 +390,12 @@ export function ResourcesManager({
                           {resource.type === "VENUE" ? " / événement" : " / nuit"}
                         </span>
                       </span>
+                      {resource.weekendPrice !== null && (
+                        <span className="block text-[11px] font-semibold text-amber-200 mt-0.5">
+                          Week-end (Ven–Dim) :{" "}
+                          {formatCurrency(resource.weekendPrice)}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -584,10 +590,10 @@ export function ResourcesManager({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
-                    Capacité maximale (personnes)
+                    Capacité max (pers.)
                   </label>
                   <input
                     type="number"
@@ -601,7 +607,7 @@ export function ResourcesManager({
 
                 <div>
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
-                    Tarif de base (FCFA)
+                    Tarif Semaine (FCFA)
                   </label>
                   <input
                     type="number"
@@ -610,6 +616,20 @@ export function ResourcesManager({
                     min={0}
                     step="1000"
                     defaultValue={65000}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
+                    Tarif Week-end Ven–Dim
+                  </label>
+                  <input
+                    type="number"
+                    name="weekendPrice"
+                    min={0}
+                    step="1000"
+                    placeholder="Optionnel (FCFA)"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
@@ -787,10 +807,10 @@ export function ResourcesManager({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
-                    Capacité maximale
+                    Capacité max
                   </label>
                   <input
                     type="number"
@@ -804,7 +824,7 @@ export function ResourcesManager({
 
                 <div>
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
-                    Tarif de base (FCFA)
+                    Tarif Semaine (FCFA)
                   </label>
                   <input
                     type="number"
@@ -814,6 +834,21 @@ export function ResourcesManager({
                     step="500"
                     defaultValue={editTarget.basePrice}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-amber-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
+                    Tarif Week-end (Ven–Dim)
+                  </label>
+                  <input
+                    type="number"
+                    name="weekendPrice"
+                    min={0}
+                    step="500"
+                    defaultValue={editTarget.weekendPrice ?? ""}
+                    placeholder="Optionnel"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900"
                   />
                 </div>
               </div>

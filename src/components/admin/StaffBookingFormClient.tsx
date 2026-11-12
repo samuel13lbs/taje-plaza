@@ -32,6 +32,7 @@ import {
 } from "@/app/(public)/booking/actions";
 import { createStaffReservationAction } from "@/app/admin/reservations/actions";
 import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
+import { calculateResourceStayPricing } from "@/lib/pricing";
 import { cn, formatCurrency } from "@/lib/utils";
 
 interface StaffBookingFormClientProps {
@@ -222,7 +223,16 @@ export function StaffBookingFormClient({
   const financials = useMemo(() => {
     const resourcesTotal = selectedResourceIds.reduce((sum, id) => {
       const res = resources.find((r) => r.id === id);
-      return sum + (res ? res.basePrice * durationDays : 0);
+      if (!res) return sum;
+      return (
+        sum +
+        calculateResourceStayPricing({
+          startDate,
+          endDate,
+          basePrice: res.basePrice,
+          weekendPrice: res.weekendPrice,
+        }).totalPrice
+      );
     }, 0);
 
     let equipmentTotal = 0;
@@ -469,6 +479,12 @@ export function StaffBookingFormClient({
                       const avail = availabilities[res.id];
                       const isAvailable = avail ? avail.isAvailable : true;
                       const isSelected = selectedResourceIds.includes(res.id);
+                      const pricing = calculateResourceStayPricing({
+                        startDate,
+                        endDate,
+                        basePrice: res.basePrice,
+                        weekendPrice: res.weekendPrice,
+                      });
 
                       return (
                         <button
@@ -513,10 +529,17 @@ export function StaffBookingFormClient({
                                 : "Indisponible"}
                             </span>
                           </div>
-                          <div className="mt-2 flex items-center justify-between text-xs">
-                            <span className="font-bold text-slate-900">
-                              {formatCurrency(res.basePrice)} / jour
-                            </span>
+                          <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+                            <div>
+                              <span className="font-bold text-slate-900">
+                                {formatCurrency(pricing.totalPrice)} ({durationDays}j)
+                              </span>
+                              {pricing.hasWeekendRateApplied && (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                  Week-end
+                                </span>
+                              )}
+                            </div>
                             {avail?.conflictReason && (
                               <span className="text-[11px] text-red-600 truncate max-w-[160px]">
                                 {avail.conflictReason}

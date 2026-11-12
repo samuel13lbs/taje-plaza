@@ -40,6 +40,7 @@ export default async function PublicBookingPage({
       description: r.description,
       capacity: r.capacity,
       basePrice: Number(r.basePrice),
+      weekendPrice: r.weekendPrice ? Number(r.weekendPrice) : null,
       status: r.status,
       images: r.images,
       blocks: [],

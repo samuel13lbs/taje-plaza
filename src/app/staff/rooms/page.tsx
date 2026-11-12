@@ -29,6 +29,7 @@ export default async function StaffRoomsPage() {
       description: r.description,
       capacity: r.capacity,
       basePrice: Number(r.basePrice),
+      weekendPrice: r.weekendPrice ? Number(r.weekendPrice) : null,
       status: r.status,
       images: r.images,
       blocks: r.blocks.map((b) => ({
