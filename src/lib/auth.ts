@@ -1,6 +1,14 @@
 import { cookies } from "next/headers";
+import {
+  AppRole,
+  evaluateRouteAccess,
+  getDefaultHomeForRole,
+  isStaffRole,
+  STAFF_ROLES,
+  StaffRole,
+} from "@/lib/rbac";
 
-export type StaffRole = "ADMIN" | "RECEPTIONIST" | "STOCK_MANAGER";
+export type { AppRole, StaffRole };
 
 export interface AdminSessionPayload {
   sub: string;
@@ -13,12 +21,6 @@ export interface AdminSessionPayload {
 
 export const SESSION_COOKIE_NAME = "plaza_admin_session";
 export const SESSION_DURATION_SECONDS = 60 * 60 * 12; // 12 heures
-
-const ALLOWED_STAFF_ROLES: StaffRole[] = [
-  "ADMIN",
-  "RECEPTIONIST",
-  "STOCK_MANAGER",
-];
 
 function getSessionSecret(): string {
   return (
@@ -148,7 +150,8 @@ export async function verifyAdminSessionToken(
     if (
       !payload.sub ||
       !payload.email ||
-      !ALLOWED_STAFF_ROLES.includes(payload.role)
+      !isStaffRole(payload.role) ||
+      !STAFF_ROLES.includes(payload.role)
     ) {
       return null;
     }
@@ -269,10 +272,15 @@ export async function requireStaffRole(
 }
 
 /**
- * Nettoie une URL de redirection après connexion pour empêcher toute faille Open Redirect.
+ * Nettoie une URL de redirection après connexion pour empêcher toute faille Open Redirect
+ * et s'assurer que le rôle connecté atterrit toujours sur une route à laquelle il a droit.
  */
-export function sanitizeAdminCallbackUrl(rawUrl?: string | null): string {
-  if (!rawUrl || typeof rawUrl !== "string") return "/admin";
+export function sanitizeAdminCallbackUrl(
+  rawUrl?: string | null,
+  role?: StaffRole
+): string {
+  const defaultTarget = role ? getDefaultHomeForRole(role) : "/admin";
+  if (!rawUrl || typeof rawUrl !== "string") return defaultTarget;
   const trimmed = rawUrl.trim();
   const isAllowedInternal =
     trimmed === "/admin" ||
@@ -285,9 +293,30 @@ export function sanitizeAdminCallbackUrl(rawUrl?: string | null): string {
     !isAllowedInternal ||
     trimmed.startsWith("//") ||
     trimmed.includes("\\") ||
-    trimmed.startsWith("/admin/login")
+    trimmed.startsWith("/admin/login") ||
+    trimmed.startsWith("/login")
   ) {
-    return "/admin";
+    return defaultTarget;
   }
+
+  if (role) {
+    try {
+      const parsed = new URL(trimmed, "http://localhost");
+      const decision = evaluateRouteAccess(
+        role,
+        parsed.pathname,
+        parsed.searchParams
+      );
+      if (!decision.allowed) {
+        return defaultTarget;
+      }
+      if (decision.redirectTo) {
+        return decision.redirectTo;
+      }
+    } catch {
+      return defaultTarget;
+    }
+  }
+
   return trimmed;
 }

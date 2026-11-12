@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   CreditCard,
@@ -27,6 +28,9 @@ import {
   PlusCircle,
   RotateCcw,
   FileText,
+  Trash2,
+  Pencil,
+  Lock,
 } from "lucide-react";
 import { ReservationStatus } from "@prisma/client";
 import {
@@ -39,7 +43,11 @@ import {
   submitPostEventDamageReport,
   addExpressBeverageAction,
   returnUnopenedBeveragesAction,
+  deletePaymentAction,
+  adjustReservationCautionAction,
+  deleteReservationAction,
 } from "@/app/admin/reservations/actions";
+import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
 import { cn, formatCurrency } from "@/lib/utils";
 
 interface ReservationDetailClientProps {
@@ -47,6 +55,7 @@ interface ReservationDetailClientProps {
   consumablesCatalog: SerializedInventoryItem[];
   usingFallbackData?: boolean;
   initialPrintView?: boolean;
+  userRole?: StaffRole;
 }
 
 const PAYMENT_METHOD_LABELS: Record<
@@ -73,7 +82,12 @@ export function ReservationDetailClient({
   consumablesCatalog,
   usingFallbackData = false,
   initialPrintView = false,
+  userRole = "RECEPTIONIST",
 }: ReservationDetailClientProps) {
+  const router = useRouter();
+  const caps = getRoleCapabilities(userRole);
+  const [isEditingCaution, setIsEditingCaution] = useState(false);
+
   // État local synchronisé avec les retours serveur (et supportant le mode démo sans DB)
   const [reservation, setReservation] =
     useState<SerializedReservation>(initialReservation);
@@ -293,6 +307,120 @@ export function ReservationDetailClient({
           type: "success",
           text: `Paiement de ${formatCurrency(amountVal)} enregistré (${methodVal}). La réservation est maintenant au statut CONFIRMED.`,
         });
+      } else {
+        setFeedback({ type: "error", text: result.message });
+      }
+    });
+  }
+
+  function handleAdjustCaution(formData: FormData) {
+    setFeedback(null);
+    const cautionVal = parseFloat(formData.get("cautionPaid") as string);
+    if (isNaN(cautionVal) || cautionVal < 0) {
+      setFeedback({
+        type: "error",
+        text: "Le montant de la caution doit être un nombre positif ou nul.",
+      });
+      return;
+    }
+
+    startTransition(async () => {
+      const result = await adjustReservationCautionAction(formData);
+      if (
+        result.success ||
+        (usingFallbackData && !isSecurityRejection(result.message))
+      ) {
+        setReservation((prev) => ({
+          ...prev,
+          cautionPaid: cautionVal,
+        }));
+        setIsEditingCaution(false);
+        setFeedback({
+          type: "success",
+          text: result.success
+            ? result.message
+            : `Caution ajustée à ${formatCurrency(cautionVal)} (Mode Démo).`,
+        });
+        if (result.success) router.refresh();
+      } else {
+        setFeedback({ type: "error", text: result.message });
+      }
+    });
+  }
+
+  function handleDeletePayment(paymentId: string, amount: number) {
+    if (
+      !window.confirm(
+        `Supprimer définitivement le versement de ${formatCurrency(amount)} ? Le solde du dossier sera recalculé.`
+      )
+    ) {
+      return;
+    }
+
+    setFeedback(null);
+    startTransition(async () => {
+      const result = await deletePaymentAction(paymentId, reservation.id);
+      if (
+        result.success ||
+        (usingFallbackData && !isSecurityRejection(result.message))
+      ) {
+        setReservation((prev) => {
+          const nextDeposit = Math.max(0, prev.depositPaid - amount);
+          return {
+            ...prev,
+            depositPaid: nextDeposit,
+            invoices: prev.invoices.map((inv, idx) => {
+              if (idx !== 0) return inv;
+              const nextPayments = inv.payments.filter(
+                (p) => p.id !== paymentId
+              );
+              const nextPaid = Math.max(0, inv.amountPaid - amount);
+              const nextStatus =
+                nextPaid >= inv.amountDue && inv.amountDue > 0
+                  ? "PAID"
+                  : nextPaid > 0
+                  ? "PARTIALLY_PAID"
+                  : "UNPAID";
+              return {
+                ...inv,
+                amountPaid: nextPaid,
+                paymentStatus: nextStatus,
+                payments: nextPayments,
+              };
+            }),
+          };
+        });
+        setFeedback({
+          type: "success",
+          text: result.success
+            ? result.message
+            : `Paiement de ${formatCurrency(amount)} supprimé (Mode Démo).`,
+        });
+        if (result.success) router.refresh();
+      } else {
+        setFeedback({ type: "error", text: result.message });
+      }
+    });
+  }
+
+  function handleDeleteReservation() {
+    if (
+      !window.confirm(
+        `Confirmer la suppression définitive du dossier #${reservation.reference} ? Cette opération est irréversible.`
+      )
+    ) {
+      return;
+    }
+
+    setFeedback(null);
+    startTransition(async () => {
+      const result = await deleteReservationAction(reservation.id);
+      if (
+        result.success ||
+        (usingFallbackData && !isSecurityRejection(result.message))
+      ) {
+        router.push("/admin/reservations");
+        router.refresh();
       } else {
         setFeedback({ type: "error", text: result.message });
       }
@@ -679,13 +807,15 @@ export function ReservationDetailClient({
             <span>Documents Officiels (Contrat, Fiche &amp; Facture)</span>
           </Link>
 
-          <Link
-            href={`/staff/inventory-check/${reservation.id}`}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-sm transition-colors"
-          >
-            <Smartphone className="w-4 h-4" />
-            <span>Pointage Terrain Mobile</span>
-          </Link>
+          {userRole === "ADMIN" && (
+            <Link
+              href={`/staff/inventory-check/${reservation.id}`}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-sm transition-colors"
+            >
+              <Smartphone className="w-4 h-4" />
+              <span>Pointage Terrain Mobile</span>
+            </Link>
+          )}
         </div>
       </div>
 
@@ -1144,15 +1274,85 @@ export function ReservationDetailClient({
                 </span>
               </div>
 
-              {reservation.cautionPaid > 0 && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between text-xs">
-                  <span className="text-amber-300 flex items-center gap-1.5 font-semibold">
-                    <ShieldAlert className="w-4 h-4" />
-                    Caution Garantie Matériel :
-                  </span>
-                  <span className="font-bold text-white">
-                    {formatCurrency(reservation.cautionPaid)}
-                  </span>
+              {(reservation.cautionPaid > 0 || caps.canAdjustCaution) && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-amber-300 flex items-center gap-1.5 font-semibold">
+                      <ShieldAlert className="w-4 h-4" />
+                      Caution Garantie Matériel :
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-white">
+                        {formatCurrency(reservation.cautionPaid)}
+                      </span>
+                      {caps.canAdjustCaution ? (
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingCaution((v) => !v)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] transition-colors"
+                          title="Ajuster le montant de la caution (ADMIN)"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Ajuster</span>
+                        </button>
+                      ) : (
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[10px] font-medium"
+                          title="L'ajustement de la caution est réservé au rôle ADMIN."
+                        >
+                          <Lock className="w-3 h-3 text-amber-400" />
+                          <span>Ajustement ADMIN</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {caps.canAdjustCaution && isEditingCaution && (
+                    <form
+                      action={handleAdjustCaution}
+                      className="pt-2 border-t border-amber-500/20 space-y-2"
+                    >
+                      <input
+                        type="hidden"
+                        name="reservationId"
+                        value={reservation.id}
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="number"
+                          name="cautionPaid"
+                          min={0}
+                          step="500"
+                          required
+                          defaultValue={reservation.cautionPaid}
+                          placeholder="Nouvelle caution (FCFA)"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-amber-500/40 text-white text-xs font-bold focus:outline-none focus:ring-1 focus:ring-amber-400"
+                        />
+                        <input
+                          type="text"
+                          name="reason"
+                          placeholder="Motif de l'ajustement..."
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:ring-1 focus:ring-amber-400"
+                        />
+                      </div>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingCaution(false)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold"
+                        >
+                          Annuler
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isPending}
+                          className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold disabled:opacity-50"
+                        >
+                          {isPending ? "..." : "Enregistrer caution"}
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               )}
 
@@ -1304,10 +1504,21 @@ export function ReservationDetailClient({
 
               {primaryInvoice && primaryInvoice.payments.length > 0 && (
                 <div className="pt-4 border-t border-slate-200 space-y-2">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                    <Receipt className="w-3.5 h-3.5" />
-                    Historique des versements ({primaryInvoice.payments.length})
-                  </h4>
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                      <Receipt className="w-3.5 h-3.5" />
+                      Historique des versements ({primaryInvoice.payments.length})
+                    </h4>
+                    {!caps.canDeleteRecords && (
+                      <span
+                        className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500"
+                        title="La suppression de paiements est réservée au rôle ADMIN."
+                      >
+                        <Lock className="w-3 h-3" />
+                        Suppression réservée ADMIN
+                      </span>
+                    )}
+                  </div>
                   <div className="space-y-2">
                     {primaryInvoice.payments.map((p) => {
                       const methodInfo =
@@ -1332,9 +1543,24 @@ export function ReservationDetailClient({
                               </p>
                             </div>
                           </div>
-                          <span className="font-extrabold text-emerald-700">
-                            +{formatCurrency(p.amount)}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="font-extrabold text-emerald-700">
+                              +{formatCurrency(p.amount)}
+                            </span>
+                            {caps.canDeleteRecords && (
+                              <button
+                                type="button"
+                                disabled={isPending}
+                                onClick={() =>
+                                  handleDeletePayment(p.id, p.amount)
+                                }
+                                className="p-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 transition-colors disabled:opacity-40"
+                                title="Supprimer ce paiement (ADMIN)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -1345,9 +1571,17 @@ export function ReservationDetailClient({
 
             {/* Transition manuelle d'état opérationnel */}
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
-                Cycle de vie de l&apos;événement / séjour
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+                  Cycle de vie de l&apos;événement / séjour
+                </span>
+                {!caps.canDeleteRecords && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500">
+                    <Lock className="w-3 h-3" />
+                    Suppression dossier ADMIN
+                  </span>
+                )}
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
@@ -1378,6 +1612,20 @@ export function ReservationDetailClient({
                   Annuler
                 </button>
               </div>
+              {caps.canDeleteRecords && (
+                <div className="pt-2 border-t border-slate-100 flex justify-end">
+                  <button
+                    type="button"
+                    disabled={isPending || reservation.status === "IN_PROGRESS"}
+                    onClick={handleDeleteReservation}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-bold text-red-700 disabled:opacity-40 transition-colors"
+                    title="Supprimer définitivement ce dossier sans paiements actifs (ADMIN)"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Supprimer le dossier</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>

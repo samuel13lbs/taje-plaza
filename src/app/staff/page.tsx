@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { getReservationsAndResources } from "@/lib/reservations-queries";
 import { getAdminSession } from "@/lib/auth";
+import { getRoleCapabilities } from "@/lib/rbac";
 import { formatCurrency } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +20,7 @@ export default async function StaffMobileHomePage() {
     getAdminSession(),
     getReservationsAndResources(),
   ]);
+  const caps = getRoleCapabilities(session?.role);
 
   const rooms = data.resources.filter((r) => r.type === "ROOM");
   const cleaningRooms = rooms.filter((r) => r.status === "CLEANING");
@@ -73,26 +75,28 @@ export default async function StaffMobileHomePage() {
           Outils Rapides
         </h2>
 
-        {/* Outil 1 */}
-        <Link
-          href="/staff/inventory-check"
-          className="flex items-center justify-between gap-4 p-4 rounded-3xl bg-white border-2 border-slate-200 hover:border-amber-500 shadow-sm active:scale-[0.99] transition-all"
-        >
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-13 h-13 p-3.5 rounded-2xl bg-amber-100 text-amber-700 shrink-0">
-              <PackageCheck className="w-6 h-6" />
+        {/* Outil 1 (ADMIN & STOCK_MANAGER uniquement) */}
+        {caps.canAccessStaffInventoryCheck && (
+          <Link
+            href="/staff/inventory-check"
+            className="flex items-center justify-between gap-4 p-4 rounded-3xl bg-white border-2 border-slate-200 hover:border-amber-500 shadow-sm active:scale-[0.99] transition-all"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-13 h-13 p-3.5 rounded-2xl bg-amber-100 text-amber-700 shrink-0">
+                <PackageCheck className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Pointage Retour Matériel
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Chaises, assiettes, verres &amp; couverts (-10/-1/+1/+10)
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h3 className="text-base font-extrabold text-slate-900">
-                Pointage Retour Matériel
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Chaises, assiettes, verres &amp; couverts (-10/-1/+1/+10)
-              </p>
-            </div>
-          </div>
-          <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
-        </Link>
+            <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+          </Link>
+        )}
 
         {/* Outil 2 */}
         <Link
@@ -118,7 +122,7 @@ export default async function StaffMobileHomePage() {
       </section>
 
       {/* Événements prioritaires à pointer directement en 1 clic */}
-      {activeEquipmentEvents.length > 0 && (
+      {caps.canAccessStaffInventoryCheck && activeEquipmentEvents.length > 0 && (
         <section className="space-y-3">
           <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
             Pointage Express Prioritaire

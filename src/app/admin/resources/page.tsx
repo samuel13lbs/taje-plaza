@@ -1,10 +1,17 @@
+import { redirect } from "next/navigation";
 import prisma from "@/lib/prisma";
+import { getAdminSession } from "@/lib/auth";
 import { FALLBACK_RESOURCES, SerializedResource } from "@/lib/fallback-data";
 import { ResourcesManager } from "@/components/admin/ResourcesManager";
 
 export const dynamic = "force-dynamic";
 
 export default async function AdminResourcesPage() {
+  const session = await getAdminSession();
+  if (!session || (session.role !== "ADMIN" && session.role !== "RECEPTIONIST")) {
+    redirect("/forbidden?from=/admin/resources");
+  }
+
   let resources: SerializedResource[] = [];
   let usingFallbackData = false;
 
@@ -62,6 +69,7 @@ export default async function AdminResourcesPage() {
       <ResourcesManager
         initialResources={resources}
         usingFallbackData={usingFallbackData}
+        userRole={session.role}
       />
     </div>
   );

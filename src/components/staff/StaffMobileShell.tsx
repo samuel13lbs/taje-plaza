@@ -11,7 +11,8 @@ import {
   LogOut,
 } from "lucide-react";
 import { AdminSessionPayload } from "@/lib/auth";
-import { logoutAdminAction } from "@/app/admin/login/actions";
+import { logoutAdminAction } from "@/app/login/actions";
+import { getDefaultHomeForRole, getRoleCapabilities } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 
 interface StaffMobileShellProps {
@@ -24,6 +25,8 @@ export function StaffMobileShell({
   children,
 }: StaffMobileShellProps) {
   const pathname = usePathname();
+  const caps = getRoleCapabilities(session?.role);
+  const erpHomeHref = getDefaultHomeForRole(session?.role);
 
   // Masquer la barre de navigation générique sur l'écran de pointage détaillé
   // pour laisser toute la place à la barre collante de validation en 1 clic.
@@ -37,20 +40,23 @@ export function StaffMobileShell({
       href: "/staff",
       icon: Home,
       active: pathname === "/staff",
+      visible: true,
     },
     {
       label: "Matériel",
       href: "/staff/inventory-check",
       icon: PackageCheck,
       active: pathname.startsWith("/staff/inventory-check"),
+      visible: caps.canAccessStaffInventoryCheck,
     },
     {
       label: "Chambres",
       href: "/staff/rooms",
       icon: BedDouble,
       active: pathname.startsWith("/staff/rooms"),
+      visible: caps.canAccessStaffRooms,
     },
-  ];
+  ].filter((item) => item.visible);
 
   return (
     <div className="min-h-screen bg-slate-200/70 flex justify-center">
@@ -63,7 +69,7 @@ export function StaffMobileShell({
             </div>
             <div className="min-w-0">
               <p className="text-[10px] font-bold uppercase tracking-widest text-amber-400 leading-none">
-                PLAZA Terrain
+                PLAZA Terrain • {session?.role || "STAFF"}
               </p>
               <p className="text-sm font-extrabold truncate leading-tight mt-0.5">
                 {session?.name || "Personnel Terrain"}
@@ -73,9 +79,9 @@ export function StaffMobileShell({
 
           <div className="flex items-center gap-1.5 shrink-0">
             <Link
-              href="/admin"
+              href={erpHomeHref}
               className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold transition-colors"
-              title="Passer à l'ERP Bureau"
+              title="Passer à l'ERP Bureau autorisé"
             >
               <Monitor className="w-3.5 h-3.5 text-amber-400" />
               <span>ERP</span>
@@ -104,11 +110,14 @@ export function StaffMobileShell({
           {children}
         </main>
 
-        {/* Navigation basse tactile (pouce) */}
+        {/* Navigation basse tactile (pouce) adaptée au rôle */}
         {!isDetailedCheckScreen && (
           <nav
             aria-label="Navigation Terrain"
-            className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-lg z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2 grid grid-cols-3 gap-2 shadow-[0_-4px_20px_rgba(15,23,42,0.08)]"
+            className={cn(
+              "fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-lg z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2 grid gap-2 shadow-[0_-4px_20px_rgba(15,23,42,0.08)]",
+              navItems.length === 2 ? "grid-cols-2" : "grid-cols-3"
+            )}
           >
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -124,7 +133,9 @@ export function StaffMobileShell({
                   )}
                 >
                   <Icon className="w-5 h-5 mb-0.5" />
-                  <span className="text-[11px] leading-tight">{item.label}</span>
+                  <span className="text-[11px] leading-tight">
+                    {item.label}
+                  </span>
                 </Link>
               );
             })}

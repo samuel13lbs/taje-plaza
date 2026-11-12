@@ -14,24 +14,33 @@ import {
   CheckCircle2,
   X,
   MinusCircle,
+  Pencil,
+  Trash2,
+  Lock,
 } from "lucide-react";
 import { SerializedInventoryItem } from "@/lib/fallback-data";
 import {
   createInventoryItem,
   restockInventoryItem,
   recordStockOut,
+  updateInventoryPricingAction,
+  deleteInventoryItemAction,
 } from "@/app/admin/inventory/actions";
+import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
 import { cn, formatCurrency } from "@/lib/utils";
 
 interface InventoryManagerProps {
   initialItems: SerializedInventoryItem[];
   usingFallbackData?: boolean;
+  userRole?: StaffRole;
 }
 
 export function InventoryManager({
   initialItems,
   usingFallbackData = false,
+  userRole = "STOCK_MANAGER",
 }: InventoryManagerProps) {
+  const caps = getRoleCapabilities(userRole);
   const [activeTab, setActiveTab] = useState<"EQUIPMENT" | "CONSUMABLE">(
     "EQUIPMENT"
   );
@@ -48,6 +57,8 @@ export function InventoryManager({
   const [stockOutTarget, setStockOutTarget] =
     useState<SerializedInventoryItem | null>(null);
   const [historyTarget, setHistoryTarget] =
+    useState<SerializedInventoryItem | null>(null);
+  const [pricingTarget, setPricingTarget] =
     useState<SerializedInventoryItem | null>(null);
 
   // Notifications de retour d'action
@@ -118,6 +129,38 @@ export function InventoryManager({
       if (result.success) {
         setFeedback({ type: "success", text: result.message });
         setStockOutTarget(null);
+      } else {
+        setFeedback({ type: "error", text: result.message });
+      }
+    });
+  }
+
+  function handleUpdatePricing(formData: FormData) {
+    setFeedback(null);
+    startTransition(async () => {
+      const result = await updateInventoryPricingAction(formData);
+      if (result.success) {
+        setFeedback({ type: "success", text: result.message });
+        setPricingTarget(null);
+      } else {
+        setFeedback({ type: "error", text: result.message });
+      }
+    });
+  }
+
+  function handleDeleteItem(item: SerializedInventoryItem) {
+    if (
+      !window.confirm(
+        `Confirmer la suppression définitive de "${item.name}" ?`
+      )
+    ) {
+      return;
+    }
+    setFeedback(null);
+    startTransition(async () => {
+      const result = await deleteInventoryItemAction(item.id);
+      if (result.success) {
+        setFeedback({ type: "success", text: result.message });
       } else {
         setFeedback({ type: "error", text: result.message });
       }
@@ -278,14 +321,25 @@ export function InventoryManager({
             />
           </div>
 
-          <button
-            type="button"
-            onClick={handleOpenAddModal}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm transition-colors shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Ajouter un article</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!caps.canManagePricing && (
+              <span
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-600"
+                title="Seul un Administrateur peut modifier les tarifs unitaires ou supprimer un article."
+              >
+                <Lock className="w-3.5 h-3.5 text-slate-500" />
+                <span>Prix unitaires & suppressions réservés ADMIN</span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleOpenAddModal}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm transition-colors shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Ajouter un article</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -440,6 +494,28 @@ export function InventoryManager({
                           >
                             <History className="w-4 h-4" />
                           </button>
+                          {caps.canManagePricing && (
+                            <button
+                              type="button"
+                              onClick={() => setPricingTarget(item)}
+                              disabled={isPending}
+                              className="p-1.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 transition-colors disabled:opacity-50"
+                              title="Modifier tarifs & seuil d'alerte (ADMIN)"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          )}
+                          {caps.canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteItem(item)}
+                              disabled={isPending}
+                              className="p-1.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 transition-colors disabled:opacity-50"
+                              title="Supprimer l'article (ADMIN)"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -886,6 +962,116 @@ export function InventoryManager({
                 })
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL : Modifier tarifs & seuil (ADMIN uniquement) */}
+      {pricingTarget && caps.canManagePricing && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-amber-50/70">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  Modifier tarifs (ADMIN)
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Tarif de base, remplacement & seuil critique
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPricingTarget(null)}
+                className="p-2 rounded-xl text-slate-400 hover:bg-white hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form action={handleUpdatePricing} className="p-6 space-y-4">
+              <input
+                type="hidden"
+                name="inventoryItemId"
+                value={pricingTarget.id}
+              />
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Désignation de l&apos;article *
+                </label>
+                <input
+                  type="text"
+                  name="name"
+                  required
+                  defaultValue={pricingTarget.name}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Prix unitaire (FCFA) *
+                  </label>
+                  <input
+                    type="number"
+                    name="unitPrice"
+                    min={0}
+                    step="50"
+                    required
+                    defaultValue={pricingTarget.unitPrice}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Seuil d&apos;alerte stock
+                  </label>
+                  <input
+                    type="number"
+                    name="minStockAlert"
+                    min={0}
+                    defaultValue={pricingTarget.minStockAlert}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+
+              {pricingTarget.category === "EQUIPMENT" && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Coût de remplacement casse/perte (FCFA)
+                  </label>
+                  <input
+                    type="number"
+                    name="replacementCost"
+                    min={0}
+                    step="100"
+                    defaultValue={pricingTarget.replacementCost ?? ""}
+                    placeholder="Laisser vide pour défaut ×5"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setPricingTarget(null)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-sm font-bold disabled:opacity-50"
+                >
+                  {isPending ? "Enregistrement..." : "Valider les tarifs"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

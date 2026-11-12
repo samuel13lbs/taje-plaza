@@ -12,6 +12,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { SerializedReservation } from "@/lib/fallback-data";
+import { StaffRole } from "@/lib/rbac";
 import { cn, formatCurrency } from "@/lib/utils";
 
 export type PrintableDocType = "contract" | "inventory" | "invoice";
@@ -19,13 +20,21 @@ export type PrintableDocType = "contract" | "inventory" | "invoice";
 interface PrintableDocumentsClientProps {
   reservation: SerializedReservation;
   initialDoc?: PrintableDocType;
+  userRole?: StaffRole;
 }
 
 export function PrintableDocumentsClient({
   reservation,
   initialDoc = "contract",
+  userRole = "ADMIN",
 }: PrintableDocumentsClientProps) {
-  const [activeDoc, setActiveDoc] = useState<PrintableDocType>(initialDoc);
+  const isStockManagerOnly = userRole === "STOCK_MANAGER";
+  const [activeDoc, setActiveDoc] = useState<PrintableDocType>(
+    isStockManagerOnly ? "inventory" : initialDoc
+  );
+  const effectiveDoc: PrintableDocType = isStockManagerOnly
+    ? "inventory"
+    : activeDoc;
 
   const equipmentLines = reservation.equipments.filter(
     (e) => e.category === "EQUIPMENT"
@@ -75,55 +84,71 @@ export function PrintableDocumentsClient({
       <div className="no-print bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <Link
-            href={`/admin/reservations/${reservation.id}`}
+            href={
+              isStockManagerOnly
+                ? "/admin/equipment-sheets"
+                : `/admin/reservations/${reservation.id}`
+            }
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Retour au dossier #{reservation.reference}</span>
+            <span>
+              {isStockManagerOnly
+                ? "Retour aux Fiches de Sortie"
+                : `Retour au dossier #${reservation.reference}`}
+            </span>
           </Link>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveDoc("contract")}
-              className={cn(
-                "inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all",
-                activeDoc === "contract"
-                  ? "bg-slate-900 text-white shadow-sm"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-              )}
-            >
-              <FileText className="w-4 h-4" />
-              <span>1. Contrat de Location</span>
-            </button>
+            {!isStockManagerOnly && (
+              <button
+                type="button"
+                onClick={() => setActiveDoc("contract")}
+                className={cn(
+                  "inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all",
+                  effectiveDoc === "contract"
+                    ? "bg-slate-900 text-white shadow-sm"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                )}
+              >
+                <FileText className="w-4 h-4" />
+                <span>1. Contrat de Location</span>
+              </button>
+            )}
 
             <button
               type="button"
               onClick={() => setActiveDoc("inventory")}
               className={cn(
                 "inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all",
-                activeDoc === "inventory"
+                effectiveDoc === "inventory"
                   ? "bg-slate-900 text-white shadow-sm"
                   : "bg-slate-100 text-slate-700 hover:bg-slate-200"
               )}
             >
               <ClipboardCheck className="w-4 h-4" />
-              <span>2. Fiche de Sortie &amp; État des Lieux</span>
+              <span>
+                {isStockManagerOnly
+                  ? "Fiche de Sortie & État des Lieux"
+                  : "2. Fiche de Sortie & État des Lieux"}
+              </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveDoc("invoice")}
-              className={cn(
-                "inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all",
-                activeDoc === "invoice"
-                  ? "bg-slate-900 text-white shadow-sm"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-              )}
-            >
-              <Receipt className="w-4 h-4" />
-              <span>3. Facture Détaillée &amp; Caution</span>
-            </button>
+            {!isStockManagerOnly && (
+              <button
+                type="button"
+                onClick={() => setActiveDoc("invoice")}
+                className={cn(
+                  "inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all",
+                  effectiveDoc === "invoice"
+                    ? "bg-slate-900 text-white shadow-sm"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                )}
+              >
+                <Receipt className="w-4 h-4" />
+                <span>3. Facture Détaillée &amp; Caution</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -140,7 +165,7 @@ export function PrintableDocumentsClient({
       {/* ===================================================================== */}
       {/* DOCUMENT A : CONTRAT DE LOCATION OFFICIEL                             */}
       {/* ===================================================================== */}
-      {activeDoc === "contract" && (
+      {!isStockManagerOnly && effectiveDoc === "contract" && (
         <div className="bg-white rounded-2xl border border-slate-300 shadow-sm p-8 sm:p-12 space-y-8 print:border-0 print:shadow-none print:p-0 text-slate-900">
           {/* En-tête du Contrat */}
           <div className="border-b-2 border-slate-900 pb-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -378,7 +403,7 @@ export function PrintableDocumentsClient({
       {/* ===================================================================== */}
       {/* DOCUMENT B : FICHE DE SORTIE & ÉTAT DES LIEUX DU MATÉRIEL             */}
       {/* ===================================================================== */}
-      {activeDoc === "inventory" && (
+      {effectiveDoc === "inventory" && (
         <div className="bg-white rounded-2xl border border-slate-300 shadow-sm p-8 sm:p-12 space-y-8 print:border-0 print:shadow-none print:p-0 text-slate-900">
           <div className="border-b-2 border-slate-900 pb-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
             <div>
@@ -554,7 +579,7 @@ export function PrintableDocumentsClient({
       {/* ===================================================================== */}
       {/* DOCUMENT C : FACTURE DÉTAILLÉE, HISTORIQUE PAIEMENTS & CAUTION        */}
       {/* ===================================================================== */}
-      {activeDoc === "invoice" && (
+      {!isStockManagerOnly && effectiveDoc === "invoice" && (
         <div className="bg-white rounded-2xl border border-slate-300 shadow-sm p-8 sm:p-12 space-y-8 print:border-0 print:shadow-none print:p-0 text-slate-900">
           {/* En-tête de la Facture */}
           <div className="border-b-2 border-slate-900 pb-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4">

@@ -1,4 +1,6 @@
+import { redirect } from "next/navigation";
 import prisma from "@/lib/prisma";
+import { getAdminSession } from "@/lib/auth";
 import {
   FALLBACK_INVENTORY_ITEMS,
   SerializedInventoryItem,
@@ -8,6 +10,14 @@ import { InventoryManager } from "@/components/admin/InventoryManager";
 export const dynamic = "force-dynamic";
 
 export default async function AdminInventoryPage() {
+  const session = await getAdminSession();
+  if (
+    !session ||
+    (session.role !== "ADMIN" && session.role !== "STOCK_MANAGER")
+  ) {
+    redirect("/forbidden?from=/admin/inventory");
+  }
+
   let items: SerializedInventoryItem[] = [];
   let usingFallbackData = false;
 
@@ -66,6 +76,7 @@ export default async function AdminInventoryPage() {
       <InventoryManager
         initialItems={items}
         usingFallbackData={usingFallbackData}
+        userRole={session.role}
       />
     </div>
   );

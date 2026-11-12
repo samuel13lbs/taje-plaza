@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import {
   PackageCheck,
   ChevronRight,
@@ -7,12 +8,20 @@ import {
   PlayCircle,
   AlertCircle,
 } from "lucide-react";
+import { getAdminSession } from "@/lib/auth";
+import { getRoleCapabilities } from "@/lib/rbac";
 import { getReservationsAndResources } from "@/lib/reservations-queries";
 import { cn, formatCurrency } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
 export default async function StaffInventoryCheckIndexPage() {
+  const session = await getAdminSession();
+  const caps = getRoleCapabilities(session?.role);
+  if (!session || !caps.canAccessStaffInventoryCheck) {
+    redirect("/forbidden?from=/staff/inventory-check");
+  }
+
   const { reservations, usingFallbackData } =
     await getReservationsAndResources();
 

@@ -1,4 +1,5 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { getAdminSession } from "@/lib/auth";
 import { getReservationById } from "@/lib/reservations-queries";
 import {
   PrintableDocumentsClient,
@@ -20,15 +21,36 @@ export default async function AdminReservationPrintPage({
   params,
   searchParams,
 }: PrintReservationPageProps) {
+  const session = await getAdminSession();
+  if (!session) {
+    redirect(`/login?callbackUrl=/admin/reservations/${params.id}/print`);
+  }
+
+  const rawDoc = searchParams?.doc;
+
+  // Le rôle STOCK_MANAGER n'a accès qu'à la Fiche de Sortie Matériel (?doc=inventory)
+  if (
+    session.role === "STOCK_MANAGER" &&
+    (rawDoc === "contract" || rawDoc === "invoice")
+  ) {
+    redirect(
+      `/forbidden?from=/admin/reservations/${params.id}/print?doc=${rawDoc}&reason=` +
+        encodeURIComponent(
+          "Le gestionnaire de stock (STOCK_MANAGER) n'a accès qu'à la Fiche de Sortie Matériel, pas aux contrats ni aux factures."
+        )
+    );
+  }
+
   const { reservation } = await getReservationById(params.id);
 
   if (!reservation) {
     notFound();
   }
 
-  const rawDoc = searchParams?.doc;
   const initialDoc: PrintableDocType =
-    rawDoc === "contract" || rawDoc === "inventory" || rawDoc === "invoice"
+    session.role === "STOCK_MANAGER"
+      ? "inventory"
+      : rawDoc === "contract" || rawDoc === "inventory" || rawDoc === "invoice"
       ? rawDoc
       : "contract";
 
@@ -36,6 +58,7 @@ export default async function AdminReservationPrintPage({
     <PrintableDocumentsClient
       reservation={reservation}
       initialDoc={initialDoc}
+      userRole={session.role}
     />
   );
 }

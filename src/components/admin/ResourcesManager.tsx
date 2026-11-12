@@ -13,6 +13,9 @@ import {
   CalendarOff,
   X,
   AlertTriangle,
+  Pencil,
+  Trash2,
+  Lock,
 } from "lucide-react";
 import { ResourceStatus } from "@prisma/client";
 import { SerializedResource } from "@/lib/fallback-data";
@@ -20,12 +23,16 @@ import {
   updateResourceStatus,
   createResource,
   createResourceBlock,
+  updateResourcePricingAction,
+  deleteResourceAction,
 } from "@/app/admin/resources/actions";
+import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
 import { cn, formatCurrency } from "@/lib/utils";
 
 interface ResourcesManagerProps {
   initialResources: SerializedResource[];
   usingFallbackData?: boolean;
+  userRole?: StaffRole;
 }
 
 const STATUS_CONFIG: Record<
@@ -73,7 +80,9 @@ const ALL_STATUSES: ResourceStatus[] = [
 export function ResourcesManager({
   initialResources,
   usingFallbackData = false,
+  userRole = "ADMIN",
 }: ResourcesManagerProps) {
+  const caps = getRoleCapabilities(userRole);
   const [typeFilter, setTypeFilter] = useState<"ALL" | "VENUE" | "ROOM">("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | ResourceStatus>(
     "ALL"
@@ -81,6 +90,7 @@ export function ResourcesManager({
 
   // Modales
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<SerializedResource | null>(null);
   const [blockTarget, setBlockTarget] = useState<SerializedResource | null>(
     null
   );
@@ -131,6 +141,31 @@ export function ResourcesManager({
       if (result.success) {
         setFeedback({ type: "success", text: result.message });
         setBlockTarget(null);
+      } else {
+        setFeedback({ type: "error", text: result.message });
+      }
+    });
+  }
+
+  function handleUpdatePricing(formData: FormData) {
+    setFeedback(null);
+    startTransition(async () => {
+      const result = await updateResourcePricingAction(formData);
+      if (result.success) {
+        setFeedback({ type: "success", text: result.message });
+        setEditTarget(null);
+      } else {
+        setFeedback({ type: "error", text: result.message });
+      }
+    });
+  }
+
+  function handleDeleteResource(resourceId: string) {
+    setFeedback(null);
+    startTransition(async () => {
+      const result = await deleteResourceAction(resourceId);
+      if (result.success) {
+        setFeedback({ type: "success", text: result.message });
       } else {
         setFeedback({ type: "error", text: result.message });
       }
@@ -264,14 +299,21 @@ export function ResourcesManager({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsAddModalOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm transition-colors shadow-sm"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Nouvelle Salle / Chambre</span>
-        </button>
+        {caps.canManagePricing ? (
+          <button
+            type="button"
+            onClick={() => setIsAddModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold text-sm transition-colors shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Nouvelle Salle / Chambre</span>
+          </button>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 text-xs font-semibold">
+            <Lock className="w-3.5 h-3.5 text-amber-600" />
+            <span>Tarifs de base verrouillés (Réservé ADMIN)</span>
+          </span>
+        )}
       </div>
 
       {/* Grille des Cartes de Ressources */}
@@ -379,20 +421,43 @@ export function ResourcesManager({
                 </div>
               </div>
 
-              {/* Sélecteur rapide des 4 Statuts + Bouton Maintenance */}
+              {/* Sélecteur rapide des 4 Statuts + Bouton Maintenance + Actions ADMIN */}
               <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
                     Changer le statut opérationnel :
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setBlockTarget(resource)}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
-                  >
-                    <CalendarOff className="w-3.5 h-3.5 text-red-600" />
-                    <span>Bloquer des dates</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {caps.canManagePricing && (
+                      <button
+                        type="button"
+                        onClick={() => setEditTarget(resource)}
+                        className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 hover:text-amber-800"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Modifier tarif</span>
+                      </button>
+                    )}
+                    {caps.canDeleteRecords && (
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => handleDeleteResource(resource.id)}
+                        className="inline-flex items-center gap-1 text-xs font-bold text-red-600 hover:text-red-700 disabled:opacity-40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Supprimer</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setBlockTarget(resource)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                    >
+                      <CalendarOff className="w-3.5 h-3.5 text-red-600" />
+                      <span>Bloquer des dates</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -662,6 +727,113 @@ export function ResourcesManager({
                   className="px-5 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-semibold text-sm transition-colors"
                 >
                   {isPending ? "Vérification..." : "Bloquer la période"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODALE 3 : MODIFIER TARIF DE BASE & FICHE (ADMIN UNIQUEMENT) */}
+      {/* ===================================================================== */}
+      {editTarget && caps.canManagePricing && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-amber-50">
+              <div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+                  Prérogative ADMIN • Modification Tarif de Base
+                </span>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editTarget.name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form action={handleUpdatePricing} className="p-6 space-y-4">
+              <input type="hidden" name="resourceId" value={editTarget.id} />
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
+                  Nom de l&apos;espace
+                </label>
+                <input
+                  type="text"
+                  name="name"
+                  required
+                  defaultValue={editTarget.name}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
+                  Description
+                </label>
+                <textarea
+                  name="description"
+                  rows={3}
+                  required
+                  defaultValue={editTarget.description}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
+                    Capacité maximale
+                  </label>
+                  <input
+                    type="number"
+                    name="capacity"
+                    required
+                    min={1}
+                    defaultValue={editTarget.capacity}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1.5">
+                    Tarif de base (FCFA)
+                  </label>
+                  <input
+                    type="number"
+                    name="basePrice"
+                    required
+                    min={0}
+                    step="500"
+                    defaultValue={editTarget.basePrice}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-amber-800"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 flex items-center justify-end gap-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setEditTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-sm font-medium hover:bg-slate-50"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPending}
+                  className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold text-sm transition-colors"
+                >
+                  {isPending
+                    ? "Enregistrement..."
+                    : "Mettre à jour le tarif"}
                 </button>
               </div>
             </form>

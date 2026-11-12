@@ -19,6 +19,7 @@ import {
   STATUS_LABELS_FR,
 } from "@/lib/reservation-status";
 import { requireStaffRole } from "@/lib/auth";
+import { executeCreateReservationInTx } from "@/lib/booking-creation";
 import { runSerializableTransaction } from "@/lib/transactions";
 
 export type ReservationActionResult = {
@@ -888,6 +889,9 @@ export async function submitPostEventDamageReport(
     revalidatePath(`/admin/reservations/${payload.reservationId}`);
     revalidatePath(`/admin/reservations/${payload.reservationId}/print`);
     revalidatePath("/admin/inventory");
+    revalidatePath("/admin/equipment-sheets");
+    revalidatePath("/admin/billing");
+    revalidatePath("/admin/calendar");
     revalidatePath("/admin");
     revalidatePath("/staff");
     revalidatePath("/staff/inventory-check");
@@ -909,6 +913,378 @@ export async function submitPostEventDamageReport(
         error instanceof Error
           ? error.message
           : "Impossible d'enregistrer le rapport de casse en base de données.",
+    };
+  }
+}
+
+export interface CreateStaffReservationInput {
+  startDate: string;
+  endDate: string;
+  selectedResourceIds: string[];
+  selectedInventory: Array<{ inventoryItemId: string; quantity: number }>;
+  client: {
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone: string;
+    isCompany: boolean;
+    companyName?: string;
+    taxId?: string;
+    notes?: string;
+  };
+  customTotalAmount?: number | null;
+  customCautionAmount?: number | null;
+}
+
+export interface CreateStaffReservationResult {
+  success: boolean;
+  message: string;
+  reservationId?: string;
+  reference?: string;
+}
+
+/**
+ * Crée une nouvelle réservation depuis le Back-Office (ADMIN ou RECEPTIONIST).
+ * Seul le rôle ADMIN peut surcharger manuellement le prix total ou la caution ;
+ * pour RECEPTIONIST, les montants sont strictement calculés depuis les tarifs de base.
+ */
+export async function createStaffReservationAction(
+  input: CreateStaffReservationInput
+): Promise<CreateStaffReservationResult> {
+  try {
+    const session = await requireStaffRole(["ADMIN", "RECEPTIONIST"]);
+
+    const hasCustomPricing =
+      (input.customTotalAmount !== undefined &&
+        input.customTotalAmount !== null) ||
+      (input.customCautionAmount !== undefined &&
+        input.customCautionAmount !== null);
+
+    if (hasCustomPricing && session.role !== "ADMIN") {
+      return {
+        success: false,
+        message:
+          "Accès refusé : seul le rôle ADMIN peut modifier les tarifs de base ou ajuster manuellement une caution.",
+      };
+    }
+
+    const startDate = new Date(input.startDate);
+    const endDate = new Date(input.endDate);
+    if (
+      isNaN(startDate.getTime()) ||
+      isNaN(endDate.getTime()) ||
+      endDate <= startDate
+    ) {
+      return {
+        success: false,
+        message: "Les dates de réservation sont invalides.",
+      };
+    }
+
+    if (!input.selectedResourceIds || input.selectedResourceIds.length === 0) {
+      return {
+        success: false,
+        message: "Veuillez sélectionner au moins une salle ou chambre.",
+      };
+    }
+
+    if (
+      !input.client.firstName?.trim() ||
+      !input.client.lastName?.trim() ||
+      !input.client.email?.trim() ||
+      !input.client.phone?.trim()
+    ) {
+      return {
+        success: false,
+        message: "Veuillez renseigner les coordonnées complètes du client.",
+      };
+    }
+
+    const created = await runSerializableTransaction((tx) =>
+      executeCreateReservationInTx(tx, {
+        startDate,
+        endDate,
+        selectedResourceIds: input.selectedResourceIds,
+        selectedInventory: input.selectedInventory,
+        client: input.client,
+        adminOverrides:
+          session.role === "ADMIN"
+            ? {
+                customTotalAmount: input.customTotalAmount,
+                customCautionAmount: input.customCautionAmount,
+              }
+            : undefined,
+      })
+    );
+
+    revalidatePath("/admin");
+    revalidatePath("/admin/calendar");
+    revalidatePath("/admin/reservations");
+    revalidatePath("/admin/billing");
+    revalidatePath("/admin/equipment-sheets");
+    revalidatePath("/staff");
+    revalidatePath("/booking");
+
+    return {
+      success: true,
+      message: `Réservation #${created.reference} créée avec succès.`,
+      reservationId: created.reservationId,
+      reference: created.reference,
+    };
+  } catch (error: unknown) {
+    console.error("Erreur createStaffReservationAction:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Impossible de créer la réservation.",
+    };
+  }
+}
+
+/**
+ * Supprime un paiement enregistré sur une facture et recalcule le dossier et le solde.
+ * STRICTEMENT RÉSERVÉ AU RÔLE ADMIN (interdit au Réceptionniste).
+ */
+export async function deletePaymentAction(
+  paymentId: string,
+  reservationId: string
+): Promise<ReservationActionResult> {
+  try {
+    await requireStaffRole(["ADMIN"]);
+    if (!paymentId || !reservationId) {
+      return {
+        success: false,
+        message: "Identifiant de paiement ou de réservation manquant.",
+      };
+    }
+
+    const summary = await runSerializableTransaction(async (tx) => {
+      const payment = await tx.payment.findUnique({
+        where: { id: paymentId },
+        include: {
+          invoice: {
+            include: {
+              reservation: true,
+            },
+          },
+        },
+      });
+
+      if (!payment || payment.invoice.reservationId !== reservationId) {
+        throw new Error("Paiement introuvable sur cette réservation.");
+      }
+
+      const deletedAmount = Number(payment.amount);
+
+      await tx.payment.delete({
+        where: { id: payment.id },
+      });
+
+      const remainingPayments = await tx.payment.findMany({
+        where: { invoiceId: payment.invoiceId },
+      });
+      const totalPaidOnInvoice = remainingPayments.reduce(
+        (sum, p) => sum + Number(p.amount),
+        0
+      );
+      const amountDue = Number(payment.invoice.amountDue);
+
+      const nextPaymentStatus: PaymentStatus =
+        totalPaidOnInvoice >= amountDue && amountDue > 0
+          ? PaymentStatus.PAID
+          : totalPaidOnInvoice > 0
+          ? PaymentStatus.PARTIALLY_PAID
+          : PaymentStatus.UNPAID;
+
+      await tx.invoice.update({
+        where: { id: payment.invoiceId },
+        data: {
+          amountPaid: totalPaidOnInvoice,
+          paymentStatus: nextPaymentStatus,
+        },
+      });
+
+      const allResInvoices = await tx.invoice.findMany({
+        where: { reservationId },
+        select: { amountPaid: true },
+      });
+      const totalDepositPaid = allResInvoices.reduce(
+        (sum, inv) => sum + Number(inv.amountPaid),
+        0
+      );
+
+      await tx.reservation.update({
+        where: { id: reservationId },
+        data: { depositPaid: totalDepositPaid },
+      });
+
+      return {
+        reference: payment.invoice.reservation.reference,
+        deletedAmount,
+      };
+    });
+
+    revalidatePath("/admin/reservations");
+    revalidatePath(`/admin/reservations/${reservationId}`);
+    revalidatePath(`/admin/reservations/${reservationId}/print`);
+    revalidatePath("/admin/billing");
+    revalidatePath("/admin");
+
+    return {
+      success: true,
+      message: `Paiement de ${summary.deletedAmount.toLocaleString("fr-FR")} FCFA supprimé du dossier #${summary.reference}. Soldes recalculés.`,
+    };
+  } catch (error: unknown) {
+    console.error("Erreur deletePaymentAction:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Impossible de supprimer ce paiement.",
+    };
+  }
+}
+
+/**
+ * Ajuste manuellement le montant de la caution matériel d'une réservation.
+ * STRICTEMENT RÉSERVÉ AU RÔLE ADMIN.
+ */
+export async function adjustReservationCautionAction(
+  formData: FormData
+): Promise<ReservationActionResult> {
+  try {
+    await requireStaffRole(["ADMIN"]);
+    const reservationId = (formData.get("reservationId") as string)?.trim();
+    const newCaution = parseFloat(formData.get("cautionPaid") as string);
+    const reason = (formData.get("reason") as string)?.trim();
+
+    if (!reservationId || isNaN(newCaution) || newCaution < 0) {
+      return {
+        success: false,
+        message: "Montant de caution invalide (doit être >= 0).",
+      };
+    }
+
+    const updated = await runSerializableTransaction(async (tx) => {
+      const reservation = await tx.reservation.findUnique({
+        where: { id: reservationId },
+      });
+
+      if (!reservation) {
+        throw new Error("Réservation introuvable.");
+      }
+
+      const auditEntry = reason
+        ? `[Caution ajustée à ${newCaution.toLocaleString("fr-FR")} FCFA : ${reason}]`
+        : null;
+      const nextNotes = auditEntry
+        ? [reservation.notes, auditEntry].filter(Boolean).join(" | ")
+        : reservation.notes;
+
+      return tx.reservation.update({
+        where: { id: reservationId },
+        data: {
+          cautionPaid: newCaution,
+          notes: nextNotes,
+        },
+      });
+    });
+
+    revalidatePath("/admin/reservations");
+    revalidatePath(`/admin/reservations/${reservationId}`);
+    revalidatePath(`/admin/reservations/${reservationId}/print`);
+    revalidatePath("/admin/billing");
+    revalidatePath("/staff/inventory-check");
+    revalidatePath(`/staff/inventory-check/${reservationId}`);
+
+    return {
+      success: true,
+      message: `Caution du dossier #${updated.reference} ajustée à ${newCaution.toLocaleString("fr-FR")} FCFA.`,
+    };
+  } catch (error: unknown) {
+    console.error("Erreur adjustReservationCautionAction:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Impossible d'ajuster le montant de la caution.",
+    };
+  }
+}
+
+/**
+ * Supprime une réservation annulée ou en attente sans encaissements actifs.
+ * STRICTEMENT RÉSERVÉ AU RÔLE ADMIN.
+ */
+export async function deleteReservationAction(
+  reservationId: string
+): Promise<ReservationActionResult> {
+  try {
+    await requireStaffRole(["ADMIN"]);
+    if (!reservationId) {
+      return { success: false, message: "Identifiant de réservation manquant." };
+    }
+
+    const ref = await runSerializableTransaction(async (tx) => {
+      const reservation = await tx.reservation.findUnique({
+        where: { id: reservationId },
+        include: {
+          invoices: { include: { payments: true } },
+        },
+      });
+
+      if (!reservation) {
+        throw new Error("Réservation introuvable.");
+      }
+
+      const hasPayments = reservation.invoices.some(
+        (inv) => inv.payments.length > 0
+      );
+      if (hasPayments) {
+        throw new Error(
+          "Suppression impossible tant que des paiements sont enregistrés. Supprimez d'abord les paiements."
+        );
+      }
+
+      if (reservation.status === ReservationStatus.IN_PROGRESS) {
+        throw new Error(
+          "Impossible de supprimer un événement actuellement en cours (IN_PROGRESS)."
+        );
+      }
+
+      for (const inv of reservation.invoices) {
+        await tx.invoice.delete({ where: { id: inv.id } });
+      }
+      await tx.damageReport.deleteMany({ where: { reservationId } });
+      await tx.reservationEquipment.deleteMany({ where: { reservationId } });
+      await tx.reservationItem.deleteMany({ where: { reservationId } });
+      await tx.reservation.delete({ where: { id: reservationId } });
+
+      return reservation.reference;
+    });
+
+    revalidatePath("/admin/reservations");
+    revalidatePath("/admin/calendar");
+    revalidatePath("/admin/billing");
+    revalidatePath("/admin/equipment-sheets");
+    revalidatePath("/admin");
+
+    return {
+      success: true,
+      message: `Réservation #${ref} supprimée définitivement.`,
+    };
+  } catch (error: unknown) {
+    console.error("Erreur deleteReservationAction:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Impossible de supprimer la réservation.",
     };
   }
 }

@@ -1,3 +1,4 @@
+import { randomBytes, pbkdf2Sync } from "crypto";
 import {
   PrismaClient,
   Role,
@@ -9,19 +10,32 @@ import {
 
 const prisma = new PrismaClient();
 
+function hashSeedPassword(password: string): string {
+  const iterations = 100000;
+  const saltHex = randomBytes(16).toString("hex");
+  const hashHex = pbkdf2Sync(
+    password,
+    Buffer.from(saltHex, "hex"),
+    iterations,
+    32,
+    "sha256"
+  ).toString("hex");
+  return `pbkdf2$${iterations}$${saltHex}$${hashHex}`;
+}
+
 async function main() {
   console.log("🌱 Démarrage du seed de la base de données Complexe PLAZA...");
 
   // ---------------------------------------------------------------------------
-  // 1. UTILISATEURS PAR DÉFAUT (Admin, Réceptionniste, Gestionnaire Stock, Client)
+  // 1. COMPTES DE TEST RBAC (Admin, Réceptionniste, Gestionnaire Stock, Client)
   // ---------------------------------------------------------------------------
-  const users = [
+  const staffSeeds = [
     {
       email: "admin@complexe-plaza.com",
       firstName: "Jean-Marc",
       lastName: "Kouassi",
       phone: "+225 07 00 00 00 01",
-      passwordHash: "hashed_admin_password_plaza_2026",
+      plainPassword: process.env.ADMIN_PASSWORD || "PlazaAdmin!2026",
       role: Role.ADMIN,
       isCompany: false,
     },
@@ -30,7 +44,7 @@ async function main() {
       firstName: "Awa",
       lastName: "Diallo",
       phone: "+225 07 00 00 00 02",
-      passwordHash: "hashed_reception_password_plaza_2026",
+      plainPassword: process.env.RECEPTION_PASSWORD || "PlazaReception!2026",
       role: Role.RECEPTIONIST,
       isCompany: false,
     },
@@ -39,7 +53,7 @@ async function main() {
       firstName: "Moussa",
       lastName: "Traoré",
       phone: "+225 07 00 00 00 03",
-      passwordHash: "hashed_stock_password_plaza_2026",
+      plainPassword: process.env.STOCK_PASSWORD || "PlazaStock!2026",
       role: Role.STOCK_MANAGER,
       isCompany: false,
     },
@@ -48,7 +62,7 @@ async function main() {
       firstName: "Claire",
       lastName: "Bamba",
       phone: "+225 05 00 11 22 33",
-      passwordHash: "hashed_client_password_plaza_2026",
+      plainPassword: process.env.CLIENT_PASSWORD || "PlazaClient!2026",
       role: Role.CLIENT,
       isCompany: true,
       companyName: "Ivoire Events SARL",
@@ -56,14 +70,21 @@ async function main() {
     },
   ];
 
-  for (const user of users) {
+  for (const acct of staffSeeds) {
+    const { plainPassword, ...userFields } = acct;
+    const userPayload = {
+      ...userFields,
+      passwordHash: hashSeedPassword(plainPassword),
+    };
     await prisma.user.upsert({
-      where: { email: user.email },
-      update: user,
-      create: user,
+      where: { email: userPayload.email },
+      update: userPayload,
+      create: userPayload,
     });
   }
-  console.log(`✅ ${users.length} utilisateurs initialisés.`);
+  console.log(
+    `✅ ${staffSeeds.length} comptes initialisés (ADMIN, RECEPTIONIST, STOCK_MANAGER, CLIENT) avec hachage PBKDF2-HMAC-SHA256.`
+  );
 
   // ---------------------------------------------------------------------------
   // 2. RESSOURCES : 1 GRANDE SALLE DE MARIAGE + 3 CHAMBRES ÉQUIPÉES
@@ -290,6 +311,16 @@ async function main() {
 
   console.log(
     `✅ ${equipmentItems.length} références de matériel et ${consumableItems.length} références de boissons initialisées avec leurs mouvements de stock.`
+  );
+  console.log("🔑 Comptes de test créés :");
+  console.log(
+    "   • ADMIN         : admin@complexe-plaza.com      / PlazaAdmin!2026"
+  );
+  console.log(
+    "   • RECEPTIONIST  : reception@complexe-plaza.com  / PlazaReception!2026"
+  );
+  console.log(
+    "   • STOCK_MANAGER : stock@complexe-plaza.com      / PlazaStock!2026"
   );
   console.log("🎉 Seed terminé avec succès !");
 }

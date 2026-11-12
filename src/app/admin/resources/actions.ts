@@ -58,7 +58,10 @@ export async function updateResourceStatus(
     console.error("Erreur updateResourceStatus:", error);
     return {
       success: false,
-      message: "Impossible de modifier le statut de la ressource.",
+      message:
+        error instanceof Error
+          ? error.message
+          : "Impossible de modifier le statut de la ressource.",
     };
   }
 }
@@ -139,7 +142,139 @@ export async function createResource(
       message:
         error instanceof Error && error.message.includes("Unique constraint")
           ? "Une salle ou chambre avec ce nom existe déjà."
+          : error instanceof Error
+          ? error.message
           : "Erreur lors de la création de la ressource.",
+    };
+  }
+}
+
+/**
+ * Modifie les tarifs de base et caractéristiques d'une salle ou chambre.
+ * STRICTEMENT RÉSERVÉ AU RÔLE ADMIN (interdit au Réceptionniste).
+ */
+export async function updateResourcePricingAction(
+  formData: FormData
+): Promise<ResourceActionState> {
+  try {
+    await requireStaffRole(["ADMIN"]);
+    const resourceId = (formData.get("resourceId") as string)?.trim();
+    const name = (formData.get("name") as string)?.trim();
+    const description = (formData.get("description") as string)?.trim();
+    const capacity = parseInt(formData.get("capacity") as string, 10);
+    const basePrice = parseFloat(formData.get("basePrice") as string);
+
+    if (!resourceId || !name || !description) {
+      return {
+        success: false,
+        message: "Identifiant, nom et description obligatoires.",
+      };
+    }
+
+    if (isNaN(capacity) || capacity <= 0) {
+      return {
+        success: false,
+        message: "La capacité doit être supérieure à 0.",
+      };
+    }
+
+    if (isNaN(basePrice) || basePrice < 0) {
+      return {
+        success: false,
+        message: "Le tarif de base doit être un montant valide.",
+      };
+    }
+
+    const updated = await prisma.resource.update({
+      where: { id: resourceId },
+      data: {
+        name,
+        description,
+        capacity,
+        basePrice,
+      },
+    });
+
+    revalidatePath("/admin/resources");
+    revalidatePath("/admin");
+    revalidatePath("/booking");
+    revalidatePath("/staff/rooms");
+
+    return {
+      success: true,
+      message: `Tarif et fiche de "${updated.name}" mis à jour (${basePrice.toLocaleString("fr-FR")} FCFA).`,
+    };
+  } catch (error: unknown) {
+    console.error("Erreur updateResourcePricingAction:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Impossible de modifier le tarif de cette ressource.",
+    };
+  }
+}
+
+/**
+ * Supprime définitivement une ressource sans réservations liées.
+ * STRICTEMENT RÉSERVÉ AU RÔLE ADMIN.
+ */
+export async function deleteResourceAction(
+  resourceId: string
+): Promise<ResourceActionState> {
+  try {
+    await requireStaffRole(["ADMIN"]);
+    if (!resourceId) {
+      return { success: false, message: "Identifiant de ressource manquant." };
+    }
+
+    const deletedName = await runSerializableTransaction(async (tx) => {
+      const resource = await tx.resource.findUnique({
+        where: { id: resourceId },
+        include: {
+          reservationItems: { take: 1, select: { id: true } },
+        },
+      });
+
+      if (!resource) {
+        throw new Error("Ressource introuvable.");
+      }
+
+      if (resource.reservationItems.length > 0) {
+        throw new Error(
+          `Suppression refusée : "${resource.name}" est liée à des réservations existantes.`
+        );
+      }
+
+      await tx.resourceBlock.deleteMany({
+        where: { resourceId },
+      });
+
+      await tx.resource.delete({
+        where: { id: resourceId },
+      });
+
+      return resource.name;
+    });
+
+    revalidatePath("/admin/resources");
+    revalidatePath("/admin");
+    revalidatePath("/booking");
+    revalidatePath("/staff/rooms");
+
+    return {
+      success: true,
+      message: `La ressource "${deletedName}" a été supprimée.`,
+    };
+  } catch (error: unknown) {
+    console.error("Erreur deleteResourceAction:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Impossible de supprimer cette ressource.",
     };
   }
 }

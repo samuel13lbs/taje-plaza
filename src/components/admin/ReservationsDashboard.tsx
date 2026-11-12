@@ -18,6 +18,7 @@ import {
   XCircle,
   Wrench,
   CreditCard,
+  Plus,
 } from "lucide-react";
 import {
   SerializedReservation,
@@ -216,6 +217,13 @@ export function ReservationsDashboard({
             <span className="w-2 h-2 rounded-full bg-emerald-600" />
             {confirmedCount} Confirmée(s) / En cours
           </span>
+          <Link
+            href="/admin/reservations/new"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-sm transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            <span>+ Nouvelle Réservation</span>
+          </Link>
         </div>
       </div>
 

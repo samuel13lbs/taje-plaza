@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import {
   Building2,
   BedDouble,
@@ -9,6 +10,9 @@ import {
   Sparkles,
   Wrench,
   DoorClosed,
+  Receipt,
+  CalendarDays,
+  PlusCircle,
 } from "lucide-react";
 import prisma from "@/lib/prisma";
 import {
@@ -17,18 +21,33 @@ import {
   SerializedInventoryItem,
   SerializedResource,
 } from "@/lib/fallback-data";
+import { getAdminSession } from "@/lib/auth";
+import { getReservationsAndResources } from "@/lib/reservations-queries";
+import { getRoleCapabilities } from "@/lib/rbac";
 import { formatCurrency } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
 export default async function AdminDashboardPage() {
+  const session = await getAdminSession();
+  if (!session) {
+    redirect("/login?callbackUrl=/admin");
+  }
+  if (session.role === "STOCK_MANAGER") {
+    redirect("/admin/inventory");
+  }
+
+  const caps = getRoleCapabilities(session.role);
+
   let resources: SerializedResource[] = [];
   let inventory: SerializedInventoryItem[] = [];
 
   try {
     const [dbResources, dbInventory] = await Promise.all([
       prisma.resource.findMany({ include: { blocks: true } }),
-      prisma.inventoryItem.findMany({ include: { stockMovements: true } }),
+      caps.canAccessInventory
+        ? prisma.inventoryItem.findMany({ include: { stockMovements: true } })
+        : Promise.resolve([]),
     ]);
 
     resources = dbResources.map((r) => ({
@@ -63,7 +82,38 @@ export default async function AdminDashboardPage() {
     }));
   } catch {
     resources = FALLBACK_RESOURCES;
-    inventory = FALLBACK_INVENTORY_ITEMS;
+    inventory = caps.canAccessInventory ? FALLBACK_INVENTORY_ITEMS : [];
+  }
+
+  // Données financières chargées UNIQUEMENT pour le rôle ADMIN
+  let financialSummary: {
+    totalInvoiced: number;
+    totalCollected: number;
+    totalOutstanding: number;
+    totalCautions: number;
+    activeReservationsCount: number;
+  } | null = null;
+
+  const { reservations } = await getReservationsAndResources();
+  const activeReservationsCount = reservations.filter(
+    (r) =>
+      r.status === "PENDING" ||
+      r.status === "CONFIRMED" ||
+      r.status === "IN_PROGRESS"
+  ).length;
+
+  if (caps.canViewFinancialDashboard) {
+    const nonCancelled = reservations.filter((r) => r.status !== "CANCELLED");
+    const totalInvoiced = nonCancelled.reduce((s, r) => s + r.totalAmount, 0);
+    const totalCollected = nonCancelled.reduce((s, r) => s + r.depositPaid, 0);
+    const totalCautions = nonCancelled.reduce((s, r) => s + r.cautionPaid, 0);
+    financialSummary = {
+      totalInvoiced,
+      totalCollected,
+      totalOutstanding: Math.max(0, totalInvoiced - totalCollected),
+      totalCautions,
+      activeReservationsCount,
+    };
   }
 
   const availableResources = resources.filter(
@@ -85,35 +135,111 @@ export default async function AdminDashboardPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <span className="text-xs font-bold uppercase tracking-wider text-amber-600">
-            Vue d&apos;ensemble ERP
+            Vue d&apos;ensemble ERP • Rôle {session.role}
           </span>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
-            Tableau de Bord Opérationnel PLAZA
+            {caps.canViewFinancialDashboard
+              ? "Tableau de Bord Direction PLAZA"
+              : "Accueil Réception & Opérations PLAZA"}
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Supervision en temps réel des espaces, suites équipées, vaisselle et
-            stocks de boissons.
+            {caps.canViewFinancialDashboard
+              ? "Supervision globale : finances, espaces, suites équipées, réservations et alertes de stock."
+              : "Suivi opérationnel des chambres/salles, du calendrier et de l'accueil client."}
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <Link
-            href="/admin/resources"
-            className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold shadow-sm"
+            href="/admin/calendar"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold shadow-sm"
           >
-            Gérer Salles &amp; Chambres
+            <CalendarDays className="w-4 h-4 text-amber-600" />
+            <span>Calendrier</span>
           </Link>
           <Link
-            href="/admin/inventory"
-            className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-semibold shadow-sm"
+            href="/admin/reservations/new"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-sm"
           >
-            Gérer l&apos;Inventaire
+            <PlusCircle className="w-4 h-4" />
+            <span>Nouvelle Réservation</span>
           </Link>
+          {caps.canAccessInventory && (
+            <Link
+              href="/admin/inventory"
+              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-sm"
+            >
+              Gérer l&apos;Inventaire
+            </Link>
+          )}
         </div>
       </div>
 
-      {/* KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      {/* Tableau de Bord Financier Synthétique — STRICTEMENT RÉSERVÉ ADMIN */}
+      {caps.canViewFinancialDashboard && financialSummary && (
+        <div className="bg-slate-900 text-white rounded-3xl p-6 shadow-md space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                Accès Direction (ADMIN uniquement)
+              </span>
+              <h2 className="text-lg font-extrabold">
+                Synthèse Financière &amp; Trésorerie
+              </h2>
+            </div>
+            <Link
+              href="/admin/billing"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold transition-colors"
+            >
+              <Receipt className="w-4 h-4" />
+              <span>Ouvrir le Tableau de Bord Financier</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700/60">
+              <span className="text-xs text-slate-400 block">
+                Total Facturé
+              </span>
+              <span className="text-xl font-extrabold text-white mt-1 block">
+                {formatCurrency(financialSummary.totalInvoiced)}
+              </span>
+            </div>
+            <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700/60">
+              <span className="text-xs text-slate-400 block">
+                Total Encaissé
+              </span>
+              <span className="text-xl font-extrabold text-emerald-400 mt-1 block">
+                {formatCurrency(financialSummary.totalCollected)}
+              </span>
+            </div>
+            <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700/60">
+              <span className="text-xs text-slate-400 block">
+                Reste à Recouvrer
+              </span>
+              <span className="text-xl font-extrabold text-amber-400 mt-1 block">
+                {formatCurrency(financialSummary.totalOutstanding)}
+              </span>
+            </div>
+            <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700/60">
+              <span className="text-xs text-slate-400 block">
+                Cautions Matériel Détenues
+              </span>
+              <span className="text-xl font-extrabold text-blue-300 mt-1 block">
+                {formatCurrency(financialSummary.totalCautions)}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* KPIs opérationnels */}
+      <div
+        className={`grid grid-cols-1 sm:grid-cols-2 ${
+          caps.canAccessInventory ? "lg:grid-cols-4" : "lg:grid-cols-3"
+        } gap-5`}
+      >
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase text-slate-500">
@@ -147,88 +273,116 @@ export default async function AdminDashboardPage() {
           </p>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase text-slate-500">
-              Références Inventaire
-            </span>
-            <Package className="w-5 h-5 text-amber-600" />
+        {!caps.canAccessInventory && (
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase text-slate-500">
+                Dossiers Actifs
+              </span>
+              <CalendarDays className="w-5 h-5 text-amber-600" />
+            </div>
+            <p className="text-3xl font-bold text-slate-900">
+              {activeReservationsCount}
+            </p>
+            <p className="text-xs text-slate-500">
+              En attente, confirmés ou en cours
+            </p>
           </div>
-          <p className="text-3xl font-bold text-slate-900">
-            {inventory.length}
-          </p>
-          <p className="text-xs text-slate-500">
-            Matériel de réception &amp; Boissons
-          </p>
-        </div>
+        )}
 
-        <div className="bg-white p-5 rounded-2xl border border-red-200 shadow-sm space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase text-red-600">
-              Alertes Stock Critique
-            </span>
-            <AlertTriangle className="w-5 h-5 text-red-600" />
-          </div>
-          <p className="text-3xl font-bold text-red-600">
-            {lowStockItems.length}
-          </p>
-          <p className="text-xs text-red-700">
-            Articles ≤ seuil <code className="font-mono">minStockAlert</code>
-          </p>
-        </div>
-      </div>
-
-      {/* Section Alertes Stock + État rapide des ressources */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">
-                Articles en Alerte de Stock
-              </h2>
+        {caps.canAccessInventory && (
+          <>
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase text-slate-500">
+                  Références Inventaire
+                </span>
+                <Package className="w-5 h-5 text-amber-600" />
+              </div>
+              <p className="text-3xl font-bold text-slate-900">
+                {inventory.length}
+              </p>
               <p className="text-xs text-slate-500">
-                Vérification automatique (availableQty ≤ minStockAlert)
+                Matériel de réception &amp; Boissons
               </p>
             </div>
-            <Link
-              href="/admin/inventory"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600 hover:text-amber-700"
-            >
-              <span>Réapprovisionner</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
 
-          {lowStockItems.length === 0 ? (
-            <div className="p-6 rounded-xl bg-emerald-50 border border-emerald-200 text-center text-sm text-emerald-800">
-              Tous les stocks de matériel et de boissons sont au-dessus du seuil
-              critique.
+            <div className="bg-white p-5 rounded-2xl border border-red-200 shadow-sm space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase text-red-600">
+                  Alertes Stock Critique
+                </span>
+                <AlertTriangle className="w-5 h-5 text-red-600" />
+              </div>
+              <p className="text-3xl font-bold text-red-600">
+                {lowStockItems.length}
+              </p>
+              <p className="text-xs text-red-700">
+                Articles ≤ seuil{" "}
+                <code className="font-mono">minStockAlert</code>
+              </p>
             </div>
-          ) : (
-            <div className="space-y-3">
-              {lowStockItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-3.5 rounded-xl bg-red-50/70 border border-red-200 flex items-center justify-between gap-4"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">
-                      {item.name}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Seuil minimal : {item.minStockAlert} • Prix unitaire :{" "}
-                      {formatCurrency(item.unitPrice)}
-                    </p>
+          </>
+        )}
+      </div>
+
+      {/* Section inférieure */}
+      <div
+        className={`grid grid-cols-1 ${
+          caps.canAccessInventory ? "lg:grid-cols-2" : ""
+        } gap-6`}
+      >
+        {caps.canAccessInventory && (
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Articles en Alerte de Stock
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Vérification automatique (availableQty ≤ minStockAlert)
+                </p>
+              </div>
+              <Link
+                href="/admin/inventory"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600 hover:text-amber-700"
+              >
+                <span>Réapprovisionner</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+
+            {lowStockItems.length === 0 ? (
+              <div className="p-6 rounded-xl bg-emerald-50 border border-emerald-200 text-center text-sm text-emerald-800">
+                Tous les stocks de matériel et de boissons sont au-dessus du
+                seuil critique.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {lowStockItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-3.5 rounded-xl bg-red-50/70 border border-red-200 flex items-center justify-between gap-4"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900">
+                        {item.name}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Seuil minimal : {item.minStockAlert} • Prix unitaire :{" "}
+                        {formatCurrency(item.unitPrice)}
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-red-600 text-white shrink-0">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      {item.availableQty} restants
+                    </span>
                   </div>
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-red-600 text-white shrink-0">
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    {item.availableQty} restants
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* État des Salles & Suites */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
