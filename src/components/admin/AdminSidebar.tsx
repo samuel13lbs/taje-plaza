@@ -13,6 +13,7 @@ import {
   ExternalLink,
   ShieldCheck,
   LogOut,
+  Smartphone,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AdminSessionPayload } from "@/lib/auth";
@@ -146,6 +147,14 @@ export function AdminSidebar({
             <LogOut className="w-3.5 h-3.5" />
           </button>
         </form>
+
+        <Link
+          href="/staff"
+          className="flex items-center justify-between px-3.5 py-2 rounded-lg text-xs font-semibold text-amber-300 hover:text-white bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition-colors"
+        >
+          <span>Mode Mobile Terrain</span>
+          <Smartphone className="w-3.5 h-3.5" />
+        </Link>
 
         <Link
           href="/"

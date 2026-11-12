@@ -889,6 +889,9 @@ export async function submitPostEventDamageReport(
     revalidatePath(`/admin/reservations/${payload.reservationId}/print`);
     revalidatePath("/admin/inventory");
     revalidatePath("/admin");
+    revalidatePath("/staff");
+    revalidatePath("/staff/inventory-check");
+    revalidatePath(`/staff/inventory-check/${payload.reservationId}`);
 
     return {
       success: true,

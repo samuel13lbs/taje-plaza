@@ -274,9 +274,17 @@ export async function requireStaffRole(
 export function sanitizeAdminCallbackUrl(rawUrl?: string | null): string {
   if (!rawUrl || typeof rawUrl !== "string") return "/admin";
   const trimmed = rawUrl.trim();
+  const isAllowedInternal =
+    trimmed === "/admin" ||
+    trimmed.startsWith("/admin/") ||
+    trimmed.startsWith("/admin?") ||
+    trimmed === "/staff" ||
+    trimmed.startsWith("/staff/") ||
+    trimmed.startsWith("/staff?");
   if (
-    !trimmed.startsWith("/admin") ||
+    !isAllowedInternal ||
     trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
     trimmed.startsWith("/admin/login")
   ) {
     return "/admin";

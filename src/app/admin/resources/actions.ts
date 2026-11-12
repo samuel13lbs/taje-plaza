@@ -47,6 +47,8 @@ export async function updateResourceStatus(
 
     revalidatePath("/admin/resources");
     revalidatePath("/admin");
+    revalidatePath("/staff/rooms");
+    revalidatePath("/staff");
 
     return {
       success: true,
@@ -123,6 +125,8 @@ export async function createResource(
 
     revalidatePath("/admin/resources");
     revalidatePath("/admin");
+    revalidatePath("/staff/rooms");
+    revalidatePath("/staff");
 
     return {
       success: true,
@@ -209,6 +213,8 @@ export async function createResourceBlock(
 
     revalidatePath("/admin/resources");
     revalidatePath("/admin");
+    revalidatePath("/staff/rooms");
+    revalidatePath("/staff");
 
     return {
       success: true,

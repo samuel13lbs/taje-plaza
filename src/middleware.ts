@@ -7,7 +7,7 @@ import {
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
-  if (!pathname.startsWith("/admin")) {
+  if (!pathname.startsWith("/admin") && !pathname.startsWith("/staff")) {
     return NextResponse.next();
   }
 
@@ -22,7 +22,7 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Toute autre route /admin/* exige une session valide d'un membre du personnel
+  // Toute route /admin/* ou /staff/* exige une session valide d'un membre du personnel
   if (!session) {
     const loginUrl = new URL("/admin/login", request.url);
     const fullTarget = `${pathname}${search || ""}`;
@@ -30,7 +30,7 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  // En-têtes de sécurité supplémentaires sur tout le Back-Office
+  // En-têtes de sécurité supplémentaires sur tout le Back-Office et l'Espace Terrain
   const response = NextResponse.next();
   response.headers.set("X-Frame-Options", "DENY");
   response.headers.set("X-Content-Type-Options", "nosniff");
@@ -40,5 +40,5 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/admin", "/admin/:path*"],
+  matcher: ["/admin", "/admin/:path*", "/staff", "/staff/:path*"],
 };

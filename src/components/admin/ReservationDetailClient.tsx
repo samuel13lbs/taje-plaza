@@ -678,6 +678,14 @@ export function ReservationDetailClient({
             <Printer className="w-4 h-4" />
             <span>Documents Officiels (Contrat, Fiche &amp; Facture)</span>
           </Link>
+
+          <Link
+            href={`/staff/inventory-check/${reservation.id}`}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-sm transition-colors"
+          >
+            <Smartphone className="w-4 h-4" />
+            <span>Pointage Terrain Mobile</span>
+          </Link>
         </div>
       </div>
 
