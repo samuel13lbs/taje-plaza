@@ -21,6 +21,7 @@ import {
   deletePaymentAction,
 } from "@/app/admin/reservations/actions";
 import { cn, formatCurrency } from "@/lib/utils";
+import { useAdminToast } from "@/components/admin/AdminToastContext";
 
 interface BillingDashboardClientProps {
   initialReservations: SerializedReservation[];
@@ -37,10 +38,20 @@ export function BillingDashboardClient({
     useState<SerializedReservation | null>(null);
   const [cautionInput, setCautionInput] = useState<number>(0);
   const [cautionReason, setCautionReason] = useState<string>("");
-  const [feedback, setFeedback] = useState<{
+  const { showToast } = useAdminToast();
+  const [feedback, setFeedbackState] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
+
+  function setFeedback(
+    next: { type: "success" | "error"; text: string } | null
+  ) {
+    setFeedbackState(next);
+    if (next) {
+      showToast(next.type, next.text);
+    }
+  }
   const [isPending, startTransition] = useTransition();
 
   const totalInvoiced = reservations.reduce((s, r) => s + r.totalAmount, 0);

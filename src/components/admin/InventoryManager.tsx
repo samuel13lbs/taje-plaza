@@ -27,6 +27,7 @@ import {
   deleteInventoryItemAction,
 } from "@/app/admin/inventory/actions";
 import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
+import { useAdminToast } from "@/components/admin/AdminToastContext";
 import { cn, formatCurrency } from "@/lib/utils";
 
 interface InventoryManagerProps {
@@ -61,11 +62,21 @@ export function InventoryManager({
   const [pricingTarget, setPricingTarget] =
     useState<SerializedInventoryItem | null>(null);
 
-  // Notifications de retour d'action
-  const [feedback, setFeedback] = useState<{
+  // Notifications de retour d'action (+ Toasts globaux)
+  const { showToast } = useAdminToast();
+  const [feedback, setFeedbackState] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
+
+  function setFeedback(
+    next: { type: "success" | "error"; text: string } | null
+  ) {
+    setFeedbackState(next);
+    if (next) {
+      showToast(next.type, next.text);
+    }
+  }
 
   const [isPending, startTransition] = useTransition();
 

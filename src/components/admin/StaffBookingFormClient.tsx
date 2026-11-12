@@ -13,8 +13,6 @@ import {
   User,
   Users,
   Wand2,
-  Plus,
-  Minus,
   CheckCircle2,
   AlertTriangle,
   Lock,
@@ -22,6 +20,7 @@ import {
   Loader2,
   Sparkles,
 } from "lucide-react";
+import { QuantityStepper } from "@/components/shared/QuantityStepper";
 import {
   SerializedInventoryItem,
   SerializedResource,
@@ -32,6 +31,7 @@ import {
 } from "@/app/(public)/booking/actions";
 import { createStaffReservationAction } from "@/app/admin/reservations/actions";
 import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
+import { useAdminToast } from "@/components/admin/AdminToastContext";
 import { calculateResourceStayPricing } from "@/lib/pricing";
 import { cn, formatCurrency } from "@/lib/utils";
 
@@ -112,10 +112,20 @@ export function StaffBookingFormClient({
   const [customCautionOverride, setCustomCautionOverride] =
     useState<string>("");
 
-  const [feedback, setFeedback] = useState<{
+  const { showToast } = useAdminToast();
+  const [feedback, setFeedbackState] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
+
+  function setFeedback(
+    next: { type: "success" | "error"; text: string } | null
+  ) {
+    setFeedbackState(next);
+    if (next) {
+      showToast(next.type, next.text);
+    }
+  }
   const [demoCreatedRef, setDemoCreatedRef] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -344,6 +354,7 @@ export function StaffBookingFormClient({
       });
 
       if (result.success && result.reservationId) {
+        showToast("success", result.message || "Réservation créée avec succès !");
         router.push(`/admin/reservations/${result.reservationId}`);
         router.refresh();
         return;
@@ -626,34 +637,15 @@ export function StaffBookingFormClient({
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setItemQuantity(item, qty - 10)}
-                              disabled={qty === 0}
-                              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700"
-                            >
-                              <Minus className="w-3 h-3" />
-                            </button>
-                            <input
-                              type="number"
-                              min={0}
-                              max={maxQty}
-                              value={qty}
-                              onChange={(e) =>
-                                setItemQuantity(item, Number(e.target.value))
-                              }
-                              className="w-14 px-1.5 py-1 rounded-lg border border-slate-200 bg-white text-center text-xs font-bold text-slate-900"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setItemQuantity(item, qty + 10)}
-                              disabled={qty >= maxQty}
-                              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700"
-                            >
-                              <Plus className="w-3 h-3" />
-                            </button>
-                          </div>
+                          <QuantityStepper
+                            compact
+                            value={qty}
+                            min={0}
+                            max={maxQty}
+                            onChange={(nextVal) => setItemQuantity(item, nextVal)}
+                            itemName={item.name}
+                            navGroup="staff-booking-qty"
+                          />
                         </div>
                       );
                     })}

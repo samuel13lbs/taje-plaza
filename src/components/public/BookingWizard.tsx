@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useTransition } from "react";
+import { useState, useEffect, useTransition, useRef } from "react";
 import Link from "next/link";
 import {
   Building2,
@@ -18,11 +18,14 @@ import {
   ShieldAlert,
   Loader2,
   Users,
-  Plus,
-  Minus,
   Wand2,
   Heart,
+  RotateCcw,
+  ChevronUp,
+  ChevronDown,
+  Wallet,
 } from "lucide-react";
+import { QuantityStepper } from "@/components/shared/QuantityStepper";
 import {
   SerializedInventoryItem,
   SerializedResource,
@@ -42,6 +45,9 @@ interface BookingWizardProps {
   initialMode?: BookingMode;
   preselectedResourceId?: string;
 }
+
+const BOOKING_DRAFT_STORAGE_KEY = "plaza_booking_wizard_draft_v1";
+const DEPOSIT_RATE = 0.5;
 
 const STEPS = [
   {
@@ -137,6 +143,145 @@ export function BookingWizard({
   } | null>(null);
 
   const [isSubmitting, startSubmitTransition] = useTransition();
+  const [mobileQuoteExpanded, setMobileQuoteExpanded] = useState(false);
+  const [draftRestoredNotice, setDraftRestoredNotice] = useState(false);
+  const hasHydratedDraft = useRef(false);
+
+  // Restauration sécurisée depuis localStorage après hydratation SSR (zéro mismatch React)
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(BOOKING_DRAFT_STORAGE_KEY);
+      if (raw) {
+        const draft = JSON.parse(raw) as Partial<{
+          step: 1 | 2 | 3 | 4;
+          mode: BookingMode;
+          startDate: string;
+          endDate: string;
+          selectedResourceIds: string[];
+          guestCountInput: number;
+          quantities: Record<string, number>;
+          isCompany: boolean;
+          firstName: string;
+          lastName: string;
+          email: string;
+          phone: string;
+          companyName: string;
+          taxId: string;
+          notes: string;
+        }>;
+
+        if (draft.mode && ["EVENT_ONLY", "STAY_ONLY", "PACK_COMBINED"].includes(draft.mode)) {
+          setMode(draft.mode);
+        }
+        if (typeof draft.startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(draft.startDate)) {
+          setStartDate(draft.startDate);
+        }
+        if (typeof draft.endDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(draft.endDate)) {
+          setEndDate(draft.endDate);
+        }
+        if (Array.isArray(draft.selectedResourceIds)) {
+          const merged = preselectedResourceId
+            ? Array.from(new Set([preselectedResourceId, ...draft.selectedResourceIds]))
+            : draft.selectedResourceIds;
+          setSelectedResourceIds(merged.filter((id) => typeof id === "string"));
+        }
+        if (typeof draft.guestCountInput === "number" && draft.guestCountInput >= 1) {
+          setGuestCountInput(Math.floor(draft.guestCountInput));
+        }
+        if (draft.quantities && typeof draft.quantities === "object") {
+          setQuantities(draft.quantities);
+        }
+        if (typeof draft.isCompany === "boolean") setIsCompany(draft.isCompany);
+        if (typeof draft.firstName === "string") setFirstName(draft.firstName);
+        if (typeof draft.lastName === "string") setLastName(draft.lastName);
+        if (typeof draft.email === "string") setEmail(draft.email);
+        if (typeof draft.phone === "string") setPhone(draft.phone);
+        if (typeof draft.companyName === "string") setCompanyName(draft.companyName);
+        if (typeof draft.taxId === "string") setTaxId(draft.taxId);
+        if (typeof draft.notes === "string") setNotes(draft.notes);
+        if (draft.step && [1, 2, 3, 4].includes(draft.step)) {
+          setStep(draft.step);
+        }
+        setDraftRestoredNotice(true);
+      }
+    } catch {
+      // Ignore un brouillon corrompu en localStorage
+    } finally {
+      hasHydratedDraft.current = true;
+    }
+  }, [preselectedResourceId]);
+
+  // Sauvegarde automatique continue dans localStorage
+  useEffect(() => {
+    if (!hasHydratedDraft.current || confirmedBooking) return;
+    try {
+      const payload = {
+        step,
+        mode,
+        startDate,
+        endDate,
+        selectedResourceIds,
+        guestCountInput,
+        quantities,
+        isCompany,
+        firstName,
+        lastName,
+        email,
+        phone,
+        companyName,
+        taxId,
+        notes,
+      };
+      window.localStorage.setItem(BOOKING_DRAFT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Quota ou mode privé
+    }
+  }, [
+    step,
+    mode,
+    startDate,
+    endDate,
+    selectedResourceIds,
+    guestCountInput,
+    quantities,
+    isCompany,
+    firstName,
+    lastName,
+    email,
+    phone,
+    companyName,
+    taxId,
+    notes,
+    confirmedBooking,
+  ]);
+
+  function handleResetSimulation() {
+    try {
+      window.localStorage.removeItem(BOOKING_DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+    const freshDates = getDefaultDates();
+    setStep(1);
+    setMode(initialMode);
+    setStartDate(freshDates.start);
+    setEndDate(freshDates.end);
+    setSelectedResourceIds(preselectedResourceId ? [preselectedResourceId] : []);
+    setGuestCountInput(150);
+    setPackAppliedMessage(null);
+    setQuantities({});
+    setIsCompany(false);
+    setFirstName("");
+    setLastName("");
+    setEmail("");
+    setPhone("");
+    setCompanyName("");
+    setTaxId("");
+    setNotes("");
+    setSubmitError(null);
+    setDraftRestoredNotice(false);
+    setMobileQuoteExpanded(false);
+  }
 
   // Vérification automatique des disponibilités dès que startDate ou endDate change
   useEffect(() => {
@@ -373,8 +518,80 @@ export function BookingWizard({
     0
   );
 
-  const grandTotal =
-    resourcesSubtotal + equipmentSubtotal + consumablesSubtotal;
+  const equipmentAndBeverageSubtotal = equipmentSubtotal + consumablesSubtotal;
+  const grandTotal = resourcesSubtotal + equipmentAndBeverageSubtotal;
+  const requiredDepositAmount = Math.round(grandTotal * DEPOSIT_RATE);
+
+  // =========================================================================
+  // FONCTIONNALITÉ 2 : DÉTECTION D'INCOHÉRENCE CHAISES VS VAISSELLE (> 20%)
+  // =========================================================================
+  const selectedChairCount = equipmentCatalog
+    .filter((item) => item.name.toLowerCase().includes("chaise"))
+    .reduce((sum, item) => sum + (quantities[item.id] || 0), 0);
+
+  const mismatchedTablewareLabels = (() => {
+    if (selectedChairCount <= 0) return [] as string[];
+    const groups = [
+      { keyword: "assiette", label: "assiettes" },
+      { keyword: "fourchette", label: "fourchettes" },
+      { keyword: "couteau", label: "couteaux" },
+      { keyword: "verre", label: "verres" },
+    ];
+    const alerts: string[] = [];
+    for (const g of groups) {
+      const matching = equipmentCatalog.filter((item) =>
+        item.name.toLowerCase().includes(g.keyword)
+      );
+      if (matching.length === 0) continue;
+      const groupQty = matching.reduce(
+        (sum, item) => sum + (quantities[item.id] || 0),
+        0
+      );
+      const groupMaxAvail = matching.reduce(
+        (sum, item) => sum + getEffectiveAvailableQty(item),
+        0
+      );
+      const reachableTarget = Math.min(selectedChairCount, groupMaxAvail);
+      if (reachableTarget > 0 && groupQty < reachableTarget * 0.8) {
+        alerts.push(g.label);
+      }
+    }
+    return alerts;
+  })();
+
+  const hasTablewareMismatch = mismatchedTablewareLabels.length > 0;
+
+  function handleAlignTablewareOnChairs() {
+    if (selectedChairCount <= 0) return;
+    const nextQuantities = { ...quantities };
+    const cappedItems: string[] = [];
+
+    for (const item of equipmentCatalog) {
+      const lower = item.name.toLowerCase();
+      const isTableware =
+        lower.includes("assiette") ||
+        lower.includes("fourchette") ||
+        lower.includes("couteau") ||
+        lower.includes("verre") ||
+        lower.includes("cuillère") ||
+        lower.includes("cuillere");
+
+      if (!isTableware) continue;
+      const maxAvail = getEffectiveAvailableQty(item);
+      const assigned = Math.min(selectedChairCount, maxAvail);
+      nextQuantities[item.id] = assigned;
+      if (assigned < selectedChairCount) {
+        cappedItems.push(`${item.name} (max ${maxAvail})`);
+      }
+    }
+
+    setQuantities(nextQuantities);
+    setPackAppliedMessage(
+      cappedItems.length > 0
+        ? `Vaisselle alignée sur ${selectedChairCount} unités (plafonné au stock pour : ${cappedItems.join(", ")}).`
+        : `Toute la vaisselle (assiettes, verres, fourchettes, couteaux, cuillères) a été alignée sur ${selectedChairCount} unités.`
+    );
+  }
 
   function canProceedFromStep1(): { ok: boolean; reason?: string } {
     if (availError) {
@@ -432,6 +649,11 @@ export function BookingWizard({
       });
 
       if (res.success && res.reference) {
+        try {
+          window.localStorage.removeItem(BOOKING_DRAFT_STORAGE_KEY);
+        } catch {
+          // Ignore
+        }
         setConfirmedBooking({
           reference: res.reference,
           totalAmount: res.totalAmount ?? grandTotal,
@@ -927,6 +1149,13 @@ export function BookingWizard({
                         min={1}
                         max={1000}
                         value={guestCountInput}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleApplyGuestPack();
+                          }
+                        }}
                         onChange={(e) =>
                           setGuestCountInput(
                             Math.max(1, parseInt(e.target.value || "1", 10))
@@ -976,6 +1205,37 @@ export function BookingWizard({
                   </div>
                 )}
               </div>
+
+              {/* Bannière non-bloquante : détection d'incohérence Chaises vs Couverts/Verres */}
+              {hasTablewareMismatch && (
+                <div className="p-4 sm:p-5 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="text-xs sm:text-sm space-y-1">
+                      <p className="font-bold text-amber-950">
+                        Vous avez sélectionné {selectedChairCount} chaises mais
+                        moins de couverts/verres. Voulez-vous aligner toute la
+                        vaisselle sur {selectedChairCount} unités ?
+                      </p>
+                      <p className="text-xs text-amber-800">
+                        Écart supérieur à 20% détecté sur :{" "}
+                        <span className="font-semibold">
+                          {mismatchedTablewareLabels.join(", ")}
+                        </span>
+                        .
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAlignTablewareOnChairs}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition-colors shrink-0 shadow-sm"
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    <span>Oui, aligner automatiquement</span>
+                  </button>
+                </div>
+              )}
 
               {/* 2A. Matériel non-consommable (Ajustable manuellement) */}
               <div className="space-y-4">
@@ -1042,37 +1302,14 @@ export function BookingWizard({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => updateItemQuantity(item, qty - 10)}
-                            className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center hover:bg-slate-100 text-slate-700"
-                            title="-10"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="number"
-                            min={0}
-                            max={effectiveAvailable}
-                            value={qty}
-                            onChange={(e) =>
-                              updateItemQuantity(
-                                item,
-                                parseInt(e.target.value || "0", 10)
-                              )
-                            }
-                            className="w-20 text-center py-1.5 px-2 rounded-lg border border-slate-300 text-sm font-bold"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => updateItemQuantity(item, qty + 10)}
-                            className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center hover:bg-slate-100 text-slate-700"
-                            title="+10"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        <QuantityStepper
+                          value={qty}
+                          min={0}
+                          max={effectiveAvailable}
+                          onChange={(nextVal) => updateItemQuantity(item, nextVal)}
+                          itemName={item.name}
+                          navGroup="booking-step2"
+                        />
                       </div>
                     );
                   })}
@@ -1123,35 +1360,14 @@ export function BookingWizard({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => updateItemQuantity(item, qty - 5)}
-                            className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center hover:bg-slate-100 text-slate-700"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="number"
-                            min={0}
-                            max={item.availableQty}
-                            value={qty}
-                            onChange={(e) =>
-                              updateItemQuantity(
-                                item,
-                                parseInt(e.target.value || "0", 10)
-                              )
-                            }
-                            className="w-20 text-center py-1.5 px-2 rounded-lg border border-slate-300 text-sm font-bold"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => updateItemQuantity(item, qty + 5)}
-                            className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center hover:bg-slate-100 text-slate-700"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        <QuantityStepper
+                          value={qty}
+                          min={0}
+                          max={item.availableQty}
+                          onChange={(nextVal) => updateItemQuantity(item, nextVal)}
+                          itemName={item.name}
+                          navGroup="booking-step2"
+                        />
                       </div>
                     );
                   })}
@@ -1553,55 +1769,80 @@ export function BookingWizard({
         </div>
 
         {/* ================================================================= */}
-        {/* PANNEAU LATÉRAL : SYNTHÈSE EN TEMPS RÉEL DU DEVIS */}
+        {/* PANNEAU LATÉRAL FLOTTANT (DESKTOP) : SYNTHÈSE EN TEMPS RÉEL */}
         {/* ================================================================= */}
-        <aside className="lg:col-span-4 bg-slate-900 text-white rounded-3xl p-6 space-y-5 sticky top-28">
-          <div className="border-b border-slate-800 pb-4">
-            <span className="text-[11px] font-bold uppercase tracking-widest text-amber-400">
-              Synthèse en direct
+        <aside className="hidden lg:block lg:col-span-4 bg-slate-900 text-white rounded-3xl p-6 space-y-5 sticky top-28">
+          <div className="border-b border-slate-800 pb-4 flex items-start justify-between gap-2">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-widest text-amber-400">
+                Synthèse en direct
+              </span>
+              <h3 className="text-lg font-bold mt-0.5">Votre Devis PLAZA</h3>
+              <p className="text-xs text-slate-400 mt-1">
+                Du {new Date(startDate).toLocaleDateString("fr-FR")} au{" "}
+                {new Date(endDate).toLocaleDateString("fr-FR")} ({durationDays}{" "}
+                {durationDays > 1 ? "jours" : "jour"})
+              </p>
+            </div>
+            <span className="px-2 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300 shrink-0">
+              {draftRestoredNotice ? "Brouillon restauré" : "Sauvegarde auto"}
             </span>
-            <h3 className="text-lg font-bold mt-0.5">Votre Devis PLAZA</h3>
-            <p className="text-xs text-slate-400 mt-1">
-              Du {new Date(startDate).toLocaleDateString("fr-FR")} au{" "}
-              {new Date(endDate).toLocaleDateString("fr-FR")} ({durationDays}{" "}
-              {durationDays > 1 ? "jours" : "jour"})
-            </p>
           </div>
 
           <div className="space-y-3 text-sm">
             <div className="flex items-center justify-between text-slate-300">
-              <span>Espaces ({selectedResources.length})</span>
+              <span>Hébergement / Salle ({selectedResources.length})</span>
               <span className="font-semibold text-white">
                 {formatCurrency(resourcesSubtotal)}
               </span>
             </div>
-            <div className="flex items-center justify-between text-slate-300">
-              <span>Matériel ({selectedEquipmentLines.length} réf.)</span>
-              <span className="font-semibold text-white">
-                {formatCurrency(equipmentSubtotal)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-slate-300">
-              <span>Boissons ({selectedConsumableLines.length} réf.)</span>
-              <span className="font-semibold text-white">
-                {formatCurrency(consumablesSubtotal)}
-              </span>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-slate-300">
+                <span>
+                  Matériel &amp; Boissons (
+                  {selectedEquipmentLines.length + selectedConsumableLines.length}{" "}
+                  réf.)
+                </span>
+                <span className="font-semibold text-white">
+                  {formatCurrency(equipmentAndBeverageSubtotal)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-400 pl-2">
+                <span>• Matériel : {formatCurrency(equipmentSubtotal)}</span>
+                <span>• Boissons : {formatCurrency(consumablesSubtotal)}</span>
+              </div>
             </div>
 
             <div className="pt-3 border-t border-slate-800 flex items-center justify-between">
               <span className="font-bold text-base">Total Prestation</span>
-              <span className="text-xl font-extrabold text-amber-400">
+              <span className="text-xl font-extrabold text-white">
                 {formatCurrency(grandTotal)}
+              </span>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-between text-xs">
+              <div>
+                <span className="font-extrabold text-amber-300 flex items-center gap-1.5">
+                  <Wallet className="w-3.5 h-3.5" />
+                  Acompte requis (50%)
+                </span>
+                <span className="text-slate-300">
+                  Pour bloquer fermement vos dates
+                </span>
+              </div>
+              <span className="font-extrabold text-base text-amber-400">
+                {formatCurrency(requiredDepositAmount)}
               </span>
             </div>
 
             <div className="p-3.5 rounded-2xl bg-slate-800/90 border border-slate-700 flex items-center justify-between text-xs">
               <div>
-                <span className="font-bold text-amber-300 block">
+                <span className="font-bold text-slate-200 block">
                   Caution Matériel (Restituable)
                 </span>
                 <span className="text-slate-400">
-                  Calculée sur le matériel loué
+                  25% de la valeur de remplacement
                 </span>
               </div>
               <span className="font-bold text-sm text-white">
@@ -1609,7 +1850,104 @@ export function BookingWizard({
               </span>
             </div>
           </div>
+
+          <div className="pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={handleResetSimulation}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Réinitialiser ma simulation</span>
+            </button>
+          </div>
         </aside>
+      </div>
+
+      {/* Espace réservé mobile pour éviter le recouvrement par la barre flottante */}
+      <div className="h-24 lg:hidden" />
+
+      {/* ================================================================= */}
+      {/* BARRE REPLIABLE FLOTTANTE EN BAS (MOBILE) */}
+      {/* ================================================================= */}
+      <div className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md text-white border-t border-slate-700 shadow-2xl">
+        {mobileQuoteExpanded && (
+          <div className="px-4 pt-4 pb-3 border-b border-slate-800 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-bold uppercase tracking-wider text-amber-400 text-[11px]">
+                Détail du Devis En Direct
+              </span>
+              <button
+                type="button"
+                onClick={handleResetSimulation}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Réinitialiser ma simulation</span>
+              </button>
+            </div>
+            <div className="flex items-center justify-between text-slate-300">
+              <span>Hébergement / Salle ({selectedResources.length})</span>
+              <span className="font-bold text-white">
+                {formatCurrency(resourcesSubtotal)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-300">
+              <span>Matériel &amp; Boissons</span>
+              <span className="font-bold text-white">
+                {formatCurrency(equipmentAndBeverageSubtotal)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-amber-300 font-bold">
+              <span>Acompte requis (50%)</span>
+              <span>{formatCurrency(requiredDepositAmount)}</span>
+            </div>
+            <div className="flex items-center justify-between text-slate-300">
+              <span>Caution matériel (restituable)</span>
+              <span className="font-bold text-white">
+                {formatCurrency(automaticCaution)}
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div className="px-4 py-3 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setMobileQuoteExpanded((prev) => !prev)}
+            className="flex items-center gap-2.5 text-left min-w-0 flex-1"
+          >
+            <div className="w-8 h-8 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
+              {mobileQuoteExpanded ? (
+                <ChevronDown className="w-4 h-4 text-amber-400" />
+              ) : (
+                <ChevronUp className="w-4 h-4 text-amber-400" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-400">Devis Total</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">
+                  Acompte {formatCurrency(requiredDepositAmount)}
+                </span>
+              </div>
+              <p className="text-base font-extrabold text-amber-400 truncate">
+                {formatCurrency(grandTotal)}{" "}
+                <span className="text-[11px] font-medium text-slate-400">
+                  • Caution {formatCurrency(automaticCaution)}
+                </span>
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileQuoteExpanded((prev) => !prev)}
+            className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs shrink-0"
+          >
+            {mobileQuoteExpanded ? "Réduire" : "Détails"}
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -50,6 +50,7 @@ import {
   deleteReservationAction,
 } from "@/app/admin/reservations/actions";
 import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
+import { useAdminToast } from "@/components/admin/AdminToastContext";
 import {
   buildWhatsAppClosureSummaryMessage,
   buildWhatsAppDepositConfirmationMessage,
@@ -126,11 +127,21 @@ export function ReservationDetailClient({
         : remainingBalance
       : 0;
 
+  const { showToast } = useAdminToast();
   const [paymentAmount, setPaymentAmount] = useState<number>(suggestedDeposit);
-  const [feedback, setFeedback] = useState<{
+  const [feedback, setFeedbackState] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
+
+  function setFeedback(
+    next: { type: "success" | "error"; text: string } | null
+  ) {
+    setFeedbackState(next);
+    if (next) {
+      showToast(next.type, next.text);
+    }
+  }
 
   // États pour le Comptoir Express & Retours de boissons
   const [selectedDrinkId, setSelectedDrinkId] = useState<string>(
@@ -163,6 +174,9 @@ export function ReservationDetailClient({
     return initial;
   });
 
+  const [damagedRowsOpen, setDamagedRowsOpen] = useState<
+    Record<string, boolean>
+  >({});
   const [generalInspectionNotes, setGeneralInspectionNotes] = useState("");
   const [validatedSettlement, setValidatedSettlement] = useState<{
     totalDamageAmount: number;
@@ -170,6 +184,30 @@ export function ReservationDetailClient({
     cautionToRefund: number;
     extraBalanceDue: number;
   } | null>(null);
+
+  function toggleDamageRow(inventoryItemId: string, open: boolean) {
+    setDamagedRowsOpen((prev) => ({
+      ...prev,
+      [inventoryItemId]: open,
+    }));
+    if (!open) {
+      setInspectionRows((prev) => ({
+        ...prev,
+        [inventoryItemId]: { brokenQty: 0, lostQty: 0, notes: "" },
+      }));
+    }
+  }
+
+  function resetAllDamageRowsToIntact() {
+    setDamagedRowsOpen({});
+    setInspectionRows(() => {
+      const clean: Record<string, InspectionRowState> = {};
+      for (const eq of equipmentLines) {
+        clean[eq.inventoryItemId] = { brokenQty: 0, lostQty: 0, notes: "" };
+      }
+      return clean;
+    });
+  }
 
   const [isPending, startTransition] = useTransition();
 
@@ -495,6 +533,10 @@ export function ReservationDetailClient({
         result.success ||
         (usingFallbackData && !isSecurityRejection(result.message))
       ) {
+        showToast(
+          "success",
+          `Dossier #${reservation.reference} supprimé définitivement.`
+        );
         router.push("/admin/reservations");
         router.refresh();
       } else {
@@ -1277,10 +1319,11 @@ export function ReservationDetailClient({
                 </div>
                 <button
                   type="button"
+                  disabled={isPending}
                   onClick={() => handleStatusChange("CONFIRMED")}
-                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold shrink-0"
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 font-bold shrink-0"
                 >
-                  Passer en CONFIRMED
+                  {isPending ? "En cours..." : "Passer en CONFIRMED"}
                 </button>
               </div>
             )}
@@ -1860,6 +1903,32 @@ export function ReservationDetailClient({
             </div>
           </div>
 
+          {/* Équation en direct : Caution versée - Total retenu = Caution à rembourser */}
+          <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 text-white border border-slate-800 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 text-xs font-bold uppercase tracking-wider text-slate-300">
+              <Calculator className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Calcul en direct : Caution versée − Total retenu = Caution à rembourser</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-sm sm:text-base font-extrabold">
+              <span className="px-3 py-1.5 rounded-xl bg-slate-800 text-white">
+                {formatCurrency(reservation.cautionPaid)}
+              </span>
+              <span className="text-slate-400">−</span>
+              <span className="px-3 py-1.5 rounded-xl bg-red-500/20 text-red-300 border border-red-500/30">
+                {formatCurrency(effectiveDamageTotal)}
+              </span>
+              <span className="text-slate-400">=</span>
+              <span className="px-3.5 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                {formatCurrency(liveCautionToRefund)}
+              </span>
+              {liveExtraDue > 0 && (
+                <span className="text-xs font-bold text-red-300 ml-1">
+                  (+ {formatCurrency(liveExtraDue)} à facturer)
+                </span>
+              )}
+            </div>
+          </div>
+
           {validatedSettlement && (
             <div className="p-6 rounded-2xl bg-emerald-50 border-2 border-emerald-300 space-y-3">
               <div className="flex items-center gap-2.5 text-emerald-900 font-extrabold text-base">
@@ -1928,19 +1997,33 @@ export function ReservationDetailClient({
           >
             <div className="p-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50/70">
               <div>
-                <span className="text-xs font-bold uppercase tracking-wider text-red-600">
-                  Inspection Contradictoire Post-Événement
+                <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                  Inspection Contradictoire par Exception
                 </span>
                 <h2 className="text-lg font-bold text-slate-900 mt-0.5">
                   État des Lieux du Matériel Loué (Vaisselle, Chaises &amp;
                   Couverts)
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Saisissez pour chaque ligne la quantité cassée (
-                  <code className="font-mono">brokenQty</code>) et la quantité
-                  perdue (<code className="font-mono">lostQty</code>).
+                  Tous les articles sont initialisés à{" "}
+                  <strong>0 casse / 0 perte (Intact)</strong>. Cliquez sur{" "}
+                  <span className="font-semibold text-slate-700">
+                    « Signaler une casse/perte »
+                  </span>{" "}
+                  uniquement sur les lignes endommagées.
                 </p>
               </div>
+              {Object.values(damagedRowsOpen).some(Boolean) &&
+                !isInspectionAlreadyClosed && (
+                  <button
+                    type="button"
+                    onClick={resetAllDamageRowsToIntact}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold transition-colors shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Tout remettre à Intact (0 casse)</span>
+                  </button>
+                )}
             </div>
 
             {equipmentLines.length === 0 ? (
@@ -1958,11 +2041,8 @@ export function ReservationDetailClient({
                       <th className="py-3.5 px-4 text-right">
                         Coût Remplacement / u.
                       </th>
-                      <th className="py-3.5 px-4 text-center w-36">
-                        Qté Cassée (brokenQty)
-                      </th>
-                      <th className="py-3.5 px-4 text-center w-36">
-                        Qté Perdue (lostQty)
+                      <th className="py-3.5 px-4 text-left">
+                        Constat (Par Exception)
                       </th>
                       <th className="py-3.5 px-4 text-center">
                         Restitué Intact
@@ -1973,107 +2053,165 @@ export function ReservationDetailClient({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-sm">
-                    {liveDamageCalculation.map((line) => (
-                      <tr
-                        key={line.eq.id}
-                        className={cn(
-                          "transition-colors",
-                          line.hasOverflow
-                            ? "bg-red-100/70"
-                            : line.totalIncident > 0
-                            ? "bg-amber-50/50"
-                            : "hover:bg-slate-50/70"
-                        )}
-                      >
-                        <td className="py-4 px-6">
-                          <div className="flex items-center gap-3">
-                            <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
-                              <UtensilsCrossed className="w-4 h-4" />
-                            </div>
-                            <div>
-                              <p className="font-bold text-slate-900">
-                                {line.eq.name}
-                              </p>
-                              <p className="text-xs text-slate-500">
-                                Location : {formatCurrency(line.eq.unitPrice)} /
-                                u.
-                              </p>
-                            </div>
-                          </div>
-                        </td>
-
-                        <td className="py-4 px-4 text-center font-bold text-slate-900">
-                          {line.eq.quantity}
-                        </td>
-
-                        <td className="py-4 px-4 text-right font-semibold text-slate-700">
-                          {formatCurrency(line.replacementUnit)}
-                        </td>
-
-                        <td className="py-4 px-4 text-center">
-                          <input
-                            type="number"
-                            min={0}
-                            max={line.eq.quantity}
-                            value={line.brokenQty}
-                            onChange={(e) =>
-                              updateInspectionField(
-                                line.eq.inventoryItemId,
-                                "brokenQty",
-                                parseInt(e.target.value || "0", 10),
-                                line.eq.quantity
-                              )
-                            }
-                            className="w-24 text-center py-2 px-2.5 rounded-xl border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500"
-                          />
-                        </td>
-
-                        <td className="py-4 px-4 text-center">
-                          <input
-                            type="number"
-                            min={0}
-                            max={line.eq.quantity}
-                            value={line.lostQty}
-                            onChange={(e) =>
-                              updateInspectionField(
-                                line.eq.inventoryItemId,
-                                "lostQty",
-                                parseInt(e.target.value || "0", 10),
-                                line.eq.quantity
-                              )
-                            }
-                            className="w-24 text-center py-2 px-2.5 rounded-xl border border-slate-300 font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500"
-                          />
-                        </td>
-
-                        <td className="py-4 px-4 text-center">
-                          {line.hasOverflow ? (
-                            <span className="text-xs font-bold text-red-700">
-                              Dépasse {line.eq.quantity} !
-                            </span>
-                          ) : (
-                            <span className="font-semibold text-emerald-700">
-                              {line.intactReturned} / {line.eq.quantity}
-                            </span>
+                    {liveDamageCalculation.map((line) => {
+                      const isRowOpen =
+                        Boolean(damagedRowsOpen[line.eq.inventoryItemId]) ||
+                        line.totalIncident > 0;
+                      return (
+                        <tr
+                          key={line.eq.id}
+                          className={cn(
+                            "transition-colors",
+                            line.hasOverflow
+                              ? "bg-red-100/70"
+                              : line.totalIncident > 0
+                              ? "bg-amber-50/50"
+                              : "hover:bg-slate-50/70"
                           )}
-                        </td>
+                        >
+                          <td className="py-4 px-6">
+                            <div className="flex items-center gap-3">
+                              <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                                <UtensilsCrossed className="w-4 h-4" />
+                              </div>
+                              <div>
+                                <p className="font-bold text-slate-900">
+                                  {line.eq.name}
+                                </p>
+                                <p className="text-xs text-slate-500">
+                                  Location : {formatCurrency(line.eq.unitPrice)} /
+                                  u.
+                                </p>
+                              </div>
+                            </div>
+                          </td>
 
-                        <td className="py-4 px-6 text-right">
-                          <span
-                            className={cn(
-                              "font-extrabold",
-                              line.deductedAmount > 0
-                                ? "text-red-600"
-                                : "text-slate-400"
+                          <td className="py-4 px-4 text-center font-bold text-slate-900">
+                            {line.eq.quantity}
+                          </td>
+
+                          <td className="py-4 px-4 text-right font-semibold text-slate-700">
+                            {formatCurrency(line.replacementUnit)}
+                          </td>
+
+                          <td className="py-4 px-4">
+                            {!isRowOpen ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Intact (0 casse / 0 perte)</span>
+                                </span>
+                                {!isInspectionAlreadyClosed && (
+                                  <button
+                                    type="button"
+                                    disabled={isPending}
+                                    onClick={() =>
+                                      toggleDamageRow(
+                                        line.eq.inventoryItemId,
+                                        true
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-xs font-bold transition-colors"
+                                  >
+                                    <AlertTriangle className="w-3.5 h-3.5" />
+                                    <span>Signaler une casse/perte</span>
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-3">
+                                <div className="flex items-center gap-1.5">
+                                  <label className="text-[11px] font-bold text-slate-600 uppercase">
+                                    Cassés
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={line.eq.quantity}
+                                    disabled={isInspectionAlreadyClosed || isPending}
+                                    value={line.brokenQty}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onChange={(e) =>
+                                      updateInspectionField(
+                                        line.eq.inventoryItemId,
+                                        "brokenQty",
+                                        parseInt(e.target.value || "0", 10),
+                                        line.eq.quantity
+                                      )
+                                    }
+                                    className="w-20 text-center py-1.5 px-2 rounded-xl border border-red-300 bg-white font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500"
+                                  />
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <label className="text-[11px] font-bold text-slate-600 uppercase">
+                                    Perdus
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={line.eq.quantity}
+                                    disabled={isInspectionAlreadyClosed || isPending}
+                                    value={line.lostQty}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onChange={(e) =>
+                                      updateInspectionField(
+                                        line.eq.inventoryItemId,
+                                        "lostQty",
+                                        parseInt(e.target.value || "0", 10),
+                                        line.eq.quantity
+                                      )
+                                    }
+                                    className="w-20 text-center py-1.5 px-2 rounded-xl border border-red-300 bg-white font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500"
+                                  />
+                                </div>
+                                {!isInspectionAlreadyClosed && (
+                                  <button
+                                    type="button"
+                                    disabled={isPending}
+                                    onClick={() =>
+                                      toggleDamageRow(
+                                        line.eq.inventoryItemId,
+                                        false
+                                      )
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 hover:border-emerald-300 text-slate-600 hover:text-emerald-800 text-xs font-semibold transition-colors"
+                                  >
+                                    Intact (0)
+                                  </button>
+                                )}
+                              </div>
                             )}
-                          >
-                            {line.deductedAmount > 0
-                              ? `- ${formatCurrency(line.deductedAmount)}`
-                              : formatCurrency(0)}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+
+                          <td className="py-4 px-4 text-center">
+                            {line.hasOverflow ? (
+                              <span className="text-xs font-bold text-red-700">
+                                Dépasse {line.eq.quantity} !
+                              </span>
+                            ) : (
+                              <span className="font-semibold text-emerald-700">
+                                {line.intactReturned} / {line.eq.quantity}
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-4 px-6 text-right">
+                            <span
+                              className={cn(
+                                "font-extrabold",
+                                line.deductedAmount > 0
+                                  ? "text-red-600"
+                                  : "text-slate-400"
+                              )}
+                            >
+                              {line.deductedAmount > 0
+                                ? `- ${formatCurrency(line.deductedAmount)}`
+                                : formatCurrency(0)}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

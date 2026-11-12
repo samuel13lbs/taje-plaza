@@ -27,6 +27,7 @@ import {
   deleteResourceAction,
 } from "@/app/admin/resources/actions";
 import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
+import { useAdminToast } from "@/components/admin/AdminToastContext";
 import { cn, formatCurrency } from "@/lib/utils";
 
 interface ResourcesManagerProps {
@@ -95,10 +96,20 @@ export function ResourcesManager({
     null
   );
 
-  const [feedback, setFeedback] = useState<{
+  const { showToast } = useAdminToast();
+  const [feedback, setFeedbackState] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
+
+  function setFeedback(
+    next: { type: "success" | "error"; text: string } | null
+  ) {
+    setFeedbackState(next);
+    if (next) {
+      showToast(next.type, next.text);
+    }
+  }
 
   const [isPending, startTransition] = useTransition();
 
