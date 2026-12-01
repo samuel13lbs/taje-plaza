@@ -16,6 +16,7 @@ import {
   Smartphone,
   PlusCircle,
   ClipboardCheck,
+  Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AdminSessionPayload } from "@/lib/auth";
@@ -89,6 +90,13 @@ const NAV_ITEMS: NavItem[] = [
     label: "Facturation & Finances",
     href: "/admin/billing",
     icon: Receipt,
+    exact: false,
+    allowedRoles: ["ADMIN"],
+  },
+  {
+    label: "Utilisateurs & Audit",
+    href: "/admin/users",
+    icon: Users,
     exact: false,
     allowedRoles: ["ADMIN"],
   },

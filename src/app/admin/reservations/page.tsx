@@ -1,11 +1,47 @@
-import { getReservationsAndResources } from "@/lib/reservations-queries";
+import { redirect } from "next/navigation";
+import { getAdminSession } from "@/lib/auth";
+import {
+  getPaginatedReservations,
+  getResourcesWithActiveBlocks,
+} from "@/lib/reservations-queries";
 import { ReservationsDashboard } from "@/components/admin/ReservationsDashboard";
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminReservationsPage() {
-  const { reservations, resources, usingFallbackData } =
-    await getReservationsAndResources();
+interface AdminReservationsPageProps {
+  searchParams?: {
+    page?: string;
+    status?: string;
+    q?: string;
+    view?: string;
+  };
+}
+
+export default async function AdminReservationsPage({
+  searchParams,
+}: AdminReservationsPageProps) {
+  const session = await getAdminSession();
+  if (
+    !session ||
+    (session.role !== "ADMIN" && session.role !== "RECEPTIONIST")
+  ) {
+    redirect("/forbidden?from=/admin/reservations");
+  }
+
+  const page = Math.max(1, parseInt(searchParams?.page || "1", 10) || 1);
+  const status = searchParams?.status || "ALL";
+  const search = searchParams?.q || "";
+  const defaultView = searchParams?.view === "LIST" ? "LIST" : "CALENDAR";
+
+  const [paged, resourcesResult] = await Promise.all([
+    getPaginatedReservations({
+      page,
+      pageSize: 20,
+      status,
+      search,
+    }),
+    getResourcesWithActiveBlocks(),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -24,10 +60,23 @@ export default async function AdminReservationsPage() {
       </div>
 
       <ReservationsDashboard
-        reservations={reservations}
-        resources={resources}
-        usingFallbackData={usingFallbackData}
-        defaultView="CALENDAR"
+        reservations={paged.reservations}
+        resources={resourcesResult.resources}
+        usingFallbackData={
+          paged.usingFallbackData || resourcesResult.usingFallbackData
+        }
+        defaultView={defaultView}
+        pagination={{
+          page: paged.page,
+          pageSize: paged.pageSize,
+          totalCount: paged.totalCount,
+          totalPages: paged.totalPages,
+          totalAllCount: paged.totalAllCount,
+          pendingCount: paged.pendingCount,
+          confirmedCount: paged.confirmedCount,
+          initialStatus: status,
+          initialQuery: search,
+        }}
       />
     </div>
   );

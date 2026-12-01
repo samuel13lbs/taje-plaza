@@ -22,8 +22,9 @@ import {
   SerializedResource,
 } from "@/lib/fallback-data";
 import { getAdminSession } from "@/lib/auth";
-import { getReservationsAndResources } from "@/lib/reservations-queries";
+import { getAdminDashboardStats } from "@/lib/reservations-queries";
 import { getRoleCapabilities } from "@/lib/rbac";
+import { isDemoFallbackEnabled } from "@/lib/runtime-config";
 import { formatCurrency } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -81,41 +82,17 @@ export default async function AdminDashboardPage() {
       updatedAt: i.updatedAt.toISOString(),
       stockMovements: [],
     }));
-  } catch {
+  } catch (error) {
+    if (!isDemoFallbackEnabled()) {
+      throw error;
+    }
     resources = FALLBACK_RESOURCES;
     inventory = caps.canAccessInventory ? FALLBACK_INVENTORY_ITEMS : [];
   }
 
-  // Données financières chargées UNIQUEMENT pour le rôle ADMIN
-  let financialSummary: {
-    totalInvoiced: number;
-    totalCollected: number;
-    totalOutstanding: number;
-    totalCautions: number;
-    activeReservationsCount: number;
-  } | null = null;
-
-  const { reservations } = await getReservationsAndResources();
-  const activeReservationsCount = reservations.filter(
-    (r) =>
-      r.status === "PENDING" ||
-      r.status === "CONFIRMED" ||
-      r.status === "IN_PROGRESS"
-  ).length;
-
-  if (caps.canViewFinancialDashboard) {
-    const nonCancelled = reservations.filter((r) => r.status !== "CANCELLED");
-    const totalInvoiced = nonCancelled.reduce((s, r) => s + r.totalAmount, 0);
-    const totalCollected = nonCancelled.reduce((s, r) => s + r.depositPaid, 0);
-    const totalCautions = nonCancelled.reduce((s, r) => s + r.cautionPaid, 0);
-    financialSummary = {
-      totalInvoiced,
-      totalCollected,
-      totalOutstanding: Math.max(0, totalInvoiced - totalCollected),
-      totalCautions,
-      activeReservationsCount,
-    };
-  }
+  // Données statistiques & financières chargées par agrégation Prisma
+  const { activeReservationsCount, financialSummary } =
+    await getAdminDashboardStats(caps.canViewFinancialDashboard);
 
   const availableResources = resources.filter(
     (r) => r.status === "AVAILABLE"

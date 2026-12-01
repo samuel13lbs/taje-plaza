@@ -2,13 +2,22 @@
 
 import { revalidatePath } from "next/cache";
 import {
-  ReservationStatus,
   ResourceStatus,
   ResourceType,
 } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { requireStaffRole } from "@/lib/auth";
+import { writeAuditLog } from "@/lib/audit";
+import { sanitizeResourceImageUrls } from "@/lib/media-storage";
+import { requireActiveStaffRole } from "@/lib/staff-guard";
+import { buildActiveReservationWhere } from "@/lib/reservation-expiry";
 import { runSerializableTransaction } from "@/lib/transactions";
+import {
+  createResourceBlockSchema,
+  createResourceSchema,
+  formatZodError,
+  updateResourceImagesSchema,
+  updateResourcePricingSchema,
+} from "@/lib/validation";
 
 export type ResourceActionState = {
   success: boolean;
@@ -24,7 +33,7 @@ export async function updateResourceStatus(
   newStatus: ResourceStatus
 ): Promise<ResourceActionState> {
   try {
-    await requireStaffRole(["ADMIN", "RECEPTIONIST"]);
+    await requireActiveStaffRole(["ADMIN", "RECEPTIONIST"]);
     if (!resourceId) {
       return { success: false, message: "Identifiant de ressource manquant." };
     }
@@ -73,49 +82,32 @@ export async function createResource(
   formData: FormData
 ): Promise<ResourceActionState> {
   try {
-    await requireStaffRole(["ADMIN"]);
-    const name = (formData.get("name") as string)?.trim();
-    const type = formData.get("type") as ResourceType;
-    const description = (formData.get("description") as string)?.trim();
-    const capacity = parseInt(formData.get("capacity") as string, 10);
-    const basePrice = parseFloat(formData.get("basePrice") as string);
-    const weekendPriceRaw = (formData.get("weekendPrice") as string)?.trim();
-    const weekendPrice = weekendPriceRaw ? parseFloat(weekendPriceRaw) : null;
-    const status =
-      (formData.get("status") as ResourceStatus) || ResourceStatus.AVAILABLE;
-    const imageUrl = (formData.get("imageUrl") as string)?.trim();
+    await requireActiveStaffRole(["ADMIN"]);
+    const parsed = createResourceSchema.safeParse({
+      name: formData.get("name"),
+      type: formData.get("type"),
+      description: formData.get("description"),
+      capacity: formData.get("capacity"),
+      basePrice: formData.get("basePrice"),
+      weekendPrice: formData.get("weekendPrice"),
+      status: (formData.get("status") as string) || ResourceStatus.AVAILABLE,
+      imageUrl: (formData.get("imageUrl") as string) || undefined,
+    });
 
-    if (!name || !description) {
-      return {
-        success: false,
-        message: "Le nom et la description sont obligatoires.",
-      };
+    if (!parsed.success) {
+      return { success: false, message: formatZodError(parsed.error) };
     }
 
-    if (type !== ResourceType.VENUE && type !== ResourceType.ROOM) {
-      return { success: false, message: "Type de ressource invalide." };
-    }
-
-    if (isNaN(capacity) || capacity <= 0) {
-      return {
-        success: false,
-        message: "La capacité doit être un nombre supérieur à 0.",
-      };
-    }
-
-    if (isNaN(basePrice) || basePrice < 0) {
-      return {
-        success: false,
-        message: "Le tarif de base doit être un montant valide.",
-      };
-    }
-
-    if (weekendPrice !== null && (isNaN(weekendPrice) || weekendPrice < 0)) {
-      return {
-        success: false,
-        message: "Le tarif week-end doit être un montant valide.",
-      };
-    }
+    const {
+      name,
+      type,
+      description,
+      capacity,
+      basePrice,
+      weekendPrice,
+      status,
+      imageUrl,
+    } = parsed.data;
 
     await prisma.resource.create({
       data: {
@@ -167,52 +159,63 @@ export async function updateResourcePricingAction(
   formData: FormData
 ): Promise<ResourceActionState> {
   try {
-    await requireStaffRole(["ADMIN"]);
-    const resourceId = (formData.get("resourceId") as string)?.trim();
-    const name = (formData.get("name") as string)?.trim();
-    const description = (formData.get("description") as string)?.trim();
-    const capacity = parseInt(formData.get("capacity") as string, 10);
-    const basePrice = parseFloat(formData.get("basePrice") as string);
-    const weekendPriceRaw = (formData.get("weekendPrice") as string)?.trim();
-    const weekendPrice = weekendPriceRaw ? parseFloat(weekendPriceRaw) : null;
+    const actor = await requireActiveStaffRole(["ADMIN"]);
+    const parsed = updateResourcePricingSchema.safeParse({
+      resourceId: formData.get("resourceId"),
+      name: formData.get("name"),
+      description: formData.get("description"),
+      capacity: formData.get("capacity"),
+      basePrice: formData.get("basePrice"),
+      weekendPrice: formData.get("weekendPrice"),
+    });
 
-    if (!resourceId || !name || !description) {
-      return {
-        success: false,
-        message: "Identifiant, nom et description obligatoires.",
-      };
+    if (!parsed.success) {
+      return { success: false, message: formatZodError(parsed.error) };
     }
 
-    if (isNaN(capacity) || capacity <= 0) {
-      return {
-        success: false,
-        message: "La capacité doit être supérieure à 0.",
-      };
-    }
+    const {
+      resourceId,
+      name,
+      description,
+      capacity,
+      basePrice,
+      weekendPrice,
+    } = parsed.data;
 
-    if (isNaN(basePrice) || basePrice < 0) {
-      return {
-        success: false,
-        message: "Le tarif de base doit être un montant valide.",
-      };
-    }
+    const updated = await runSerializableTransaction(async (tx) => {
+      const prev = await tx.resource.findUnique({ where: { id: resourceId } });
+      if (!prev) {
+        throw new Error("Ressource introuvable.");
+      }
 
-    if (weekendPrice !== null && (isNaN(weekendPrice) || weekendPrice < 0)) {
-      return {
-        success: false,
-        message: "Le tarif week-end doit être un montant valide.",
-      };
-    }
+      const res = await tx.resource.update({
+        where: { id: resourceId },
+        data: {
+          name,
+          description,
+          capacity,
+          basePrice,
+          weekendPrice,
+        },
+      });
 
-    const updated = await prisma.resource.update({
-      where: { id: resourceId },
-      data: {
-        name,
-        description,
-        capacity,
-        basePrice,
-        weekendPrice,
-      },
+      await writeAuditLog(tx, {
+        actorId: actor.sub,
+        actorEmail: actor.email,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: "RESOURCE_PRICING_UPDATED",
+        entityType: "Resource",
+        entityId: res.id,
+        summary: `Tarif modifié pour "${res.name}" : ${Number(prev.basePrice)} → ${basePrice} FCFA (WE: ${weekendPrice ?? "aucun"})`,
+        metadata: {
+          previousBasePrice: Number(prev.basePrice),
+          nextBasePrice: basePrice,
+          weekendPrice,
+        },
+      });
+
+      return res;
     });
 
     revalidatePath("/admin/resources");
@@ -244,7 +247,7 @@ export async function deleteResourceAction(
   resourceId: string
 ): Promise<ResourceActionState> {
   try {
-    await requireStaffRole(["ADMIN"]);
+    const actor = await requireActiveStaffRole(["ADMIN"]);
     if (!resourceId) {
       return { success: false, message: "Identifiant de ressource manquant." };
     }
@@ -273,6 +276,17 @@ export async function deleteResourceAction(
 
       await tx.resource.delete({
         where: { id: resourceId },
+      });
+
+      await writeAuditLog(tx, {
+        actorId: actor.sub,
+        actorEmail: actor.email,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: "RESOURCE_DELETED",
+        entityType: "Resource",
+        entityId: resource.id,
+        summary: `Suppression définitive de la ressource "${resource.name}"`,
       });
 
       return resource.name;
@@ -307,45 +321,35 @@ export async function createResourceBlock(
   formData: FormData
 ): Promise<ResourceActionState> {
   try {
-    await requireStaffRole(["ADMIN", "RECEPTIONIST"]);
-    const resourceId = formData.get("resourceId") as string;
-    const startDateRaw = formData.get("startDate") as string;
-    const endDateRaw = formData.get("endDate") as string;
-    const reason = (formData.get("reason") as string)?.trim();
+    await requireActiveStaffRole(["ADMIN", "RECEPTIONIST"]);
+    const parsed = createResourceBlockSchema.safeParse({
+      resourceId: formData.get("resourceId"),
+      startDate: formData.get("startDate"),
+      endDate: formData.get("endDate"),
+      reason: formData.get("reason"),
+    });
 
-    if (!resourceId || !startDateRaw || !endDateRaw || !reason) {
+    if (!parsed.success) {
       return {
         success: false,
-        message: "Tous les champs du blocage de maintenance sont requis.",
+        message: formatZodError(parsed.error),
       };
     }
+
+    const { resourceId, startDate: startDateRaw, endDate: endDateRaw, reason } =
+      parsed.data;
 
     const startDate = new Date(startDateRaw);
     const endDate = new Date(endDateRaw);
 
-    if (endDate <= startDate) {
-      return {
-        success: false,
-        message: "La date de fin doit être postérieure à la date de début.",
-      };
-    }
-
     await runSerializableTransaction(async (tx) => {
-      // Vérifie qu'aucune réservation active (PENDING, CONFIRMED ou IN_PROGRESS) ne chevauche ce blocage
+      // Vérifie qu'aucune réservation active (CONFIRMED, IN_PROGRESS ou PENDING non expirée) ne chevauche ce blocage
       const conflictingReservation = await tx.reservationItem.findFirst({
         where: {
           resourceId,
           startDate: { lt: endDate },
           endDate: { gt: startDate },
-          reservation: {
-            status: {
-              in: [
-                ReservationStatus.PENDING,
-                ReservationStatus.CONFIRMED,
-                ReservationStatus.IN_PROGRESS,
-              ],
-            },
-          },
+          reservation: buildActiveReservationWhere(new Date()),
         },
         include: { reservation: true },
       });
@@ -383,6 +387,82 @@ export async function createResourceBlock(
         error instanceof Error
           ? error.message
           : "Erreur lors de l'enregistrement du blocage.",
+    };
+  }
+}
+
+/**
+ * Met à jour la galerie photos multi-images d'une ressource (`Resource.images`).
+ * STRICTEMENT RÉSERVÉ AU RÔLE ADMIN.
+ */
+export async function updateResourceImagesAction(
+  formData: FormData
+): Promise<ResourceActionState> {
+  try {
+    const actor = await requireActiveStaffRole(["ADMIN"]);
+    const resourceId = String(formData.get("resourceId") || "");
+    const imagesJson = String(formData.get("imagesJson") || "[]");
+
+    let rawImages: unknown = [];
+    try {
+      rawImages = JSON.parse(imagesJson);
+    } catch {
+      return { success: false, message: "Format JSON de la galerie invalide." };
+    }
+
+    const parsed = updateResourceImagesSchema.safeParse({
+      resourceId,
+      images: Array.isArray(rawImages) ? sanitizeResourceImageUrls(rawImages) : [],
+    });
+
+    if (!parsed.success) {
+      return { success: false, message: formatZodError(parsed.error) };
+    }
+
+    const updated = await runSerializableTransaction(async (tx) => {
+      const existing = await tx.resource.findUnique({
+        where: { id: parsed.data.resourceId },
+      });
+      if (!existing) {
+        throw new Error("Ressource introuvable.");
+      }
+
+      const res = await tx.resource.update({
+        where: { id: parsed.data.resourceId },
+        data: { images: parsed.data.images },
+      });
+
+      await writeAuditLog(tx, {
+        actorId: actor.sub,
+        actorEmail: actor.email,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: "RESOURCE_IMAGES_UPDATED",
+        entityType: "Resource",
+        entityId: res.id,
+        summary: `Galerie photos de "${res.name}" mise à jour (${parsed.data.images.length} photo(s)).`,
+        metadata: { count: parsed.data.images.length },
+      });
+
+      return res;
+    });
+
+    revalidatePath("/admin/resources");
+    revalidatePath("/");
+    revalidatePath("/booking");
+
+    return {
+      success: true,
+      message: `Galerie photos de "${updated.name}" enregistrée (${parsed.data.images.length} photo(s)).`,
+    };
+  } catch (error: unknown) {
+    console.error("Erreur updateResourceImagesAction:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Impossible de mettre à jour la galerie photos.",
     };
   }
 }

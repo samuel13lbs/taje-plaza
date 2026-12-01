@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import {
   Building2,
   BedDouble,
@@ -16,6 +17,11 @@ import {
   Pencil,
   Trash2,
   Lock,
+  ImagePlus,
+  Images,
+  ArrowLeft,
+  ArrowRight,
+  Upload,
 } from "lucide-react";
 import { ResourceStatus } from "@prisma/client";
 import { SerializedResource } from "@/lib/fallback-data";
@@ -24,6 +30,7 @@ import {
   createResource,
   createResourceBlock,
   updateResourcePricingAction,
+  updateResourceImagesAction,
   deleteResourceAction,
 } from "@/app/admin/resources/actions";
 import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
@@ -83,7 +90,14 @@ export function ResourcesManager({
   usingFallbackData = false,
   userRole = "ADMIN",
 }: ResourcesManagerProps) {
+  const router = useRouter();
   const caps = getRoleCapabilities(userRole);
+  const [resources, setResources] =
+    useState<SerializedResource[]>(initialResources);
+  useEffect(() => {
+    setResources(initialResources);
+  }, [initialResources]);
+
   const [typeFilter, setTypeFilter] = useState<"ALL" | "VENUE" | "ROOM">("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | ResourceStatus>(
     "ALL"
@@ -95,6 +109,11 @@ export function ResourcesManager({
   const [blockTarget, setBlockTarget] = useState<SerializedResource | null>(
     null
   );
+  const [galleryTarget, setGalleryTarget] =
+    useState<SerializedResource | null>(null);
+  const [galleryImages, setGalleryImages] = useState<string[]>([]);
+  const [manualImageUrl, setManualImageUrl] = useState<string>("");
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
 
   const { showToast } = useAdminToast();
   const [feedback, setFeedbackState] = useState<{
@@ -113,10 +132,115 @@ export function ResourcesManager({
 
   const [isPending, startTransition] = useTransition();
 
-  const venuesCount = initialResources.filter((r) => r.type === "VENUE").length;
-  const roomsCount = initialResources.filter((r) => r.type === "ROOM").length;
+  function openGalleryModal(resource: SerializedResource) {
+    setGalleryTarget(resource);
+    setGalleryImages(resource.images ?? []);
+    setManualImageUrl("");
+  }
 
-  const filteredResources = initialResources
+  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setIsUploadingImage(true);
+    try {
+      const fd = new FormData();
+      fd.set("file", file);
+      const res = await fetch("/api/admin/upload", {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.url) {
+        showToast("error", data.message || "Échec de l'upload de l'image.");
+        return;
+      }
+      setGalleryImages((prev) =>
+        prev.includes(data.url) ? prev : [...prev, data.url]
+      );
+      showToast("success", "Image téléversée avec succès.");
+    } catch {
+      showToast("error", "Erreur réseau lors du téléversement de l'image.");
+    } finally {
+      setIsUploadingImage(false);
+    }
+  }
+
+  function handleAddManualUrl() {
+    const clean = manualImageUrl.trim();
+    if (!clean) return;
+    if (
+      !clean.startsWith("https://") &&
+      !clean.startsWith("http://") &&
+      !clean.startsWith("/uploads/")
+    ) {
+      showToast(
+        "error",
+        "L'URL doit commencer par https://, http:// ou /uploads/."
+      );
+      return;
+    }
+    setGalleryImages((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setManualImageUrl("");
+  }
+
+  function moveGalleryImage(index: number, delta: -1 | 1) {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= galleryImages.length) return;
+    setGalleryImages((prev) => {
+      const copy = [...prev];
+      const temp = copy[index];
+      copy[index] = copy[targetIdx];
+      copy[targetIdx] = temp;
+      return copy;
+    });
+  }
+
+  function handleSaveGallery() {
+    if (!galleryTarget) return;
+    const targetId = galleryTarget.id;
+    const targetName = galleryTarget.name;
+    const nextImages = [...galleryImages];
+    const fd = new FormData();
+    fd.set("resourceId", targetId);
+    fd.set("imagesJson", JSON.stringify(nextImages));
+    setFeedback(null);
+
+    startTransition(async () => {
+      const result = await updateResourceImagesAction(fd);
+      if (result.success) {
+        setResources((prev) =>
+          prev.map((r) => (r.id === targetId ? { ...r, images: nextImages } : r))
+        );
+        setFeedback({ type: "success", text: result.message });
+        setGalleryTarget(null);
+        router.refresh();
+        return;
+      }
+      if (
+        usingFallbackData &&
+        !result.message.startsWith("Accès refusé") &&
+        !result.message.startsWith("Session expirée")
+      ) {
+        setResources((prev) =>
+          prev.map((r) => (r.id === targetId ? { ...r, images: nextImages } : r))
+        );
+        setFeedback({
+          type: "success",
+          text: `Galerie de "${targetName}" mise à jour (${nextImages.length} photo(s) - Mode Démo).`,
+        });
+        setGalleryTarget(null);
+        return;
+      }
+      setFeedback({ type: "error", text: result.message });
+    });
+  }
+
+  const venuesCount = resources.filter((r) => r.type === "VENUE").length;
+  const roomsCount = resources.filter((r) => r.type === "ROOM").length;
+
+  const filteredResources = resources
     .filter((r) => (typeFilter === "ALL" ? true : r.type === typeFilter))
     .filter((r) => (statusFilter === "ALL" ? true : r.status === statusFilter));
 
@@ -201,9 +325,7 @@ export function ResourcesManager({
         {ALL_STATUSES.map((status) => {
           const cfg = STATUS_CONFIG[status];
           const Icon = cfg.icon;
-          const count = initialResources.filter(
-            (r) => r.status === status
-          ).length;
+          const count = resources.filter((r) => r.status === status).length;
 
           return (
             <button
@@ -445,6 +567,16 @@ export function ResourcesManager({
                     Changer le statut opérationnel :
                   </span>
                   <div className="flex flex-wrap items-center gap-3">
+                    {caps.canManagePricing && (
+                      <button
+                        type="button"
+                        onClick={() => openGalleryModal(resource)}
+                        className="inline-flex items-center gap-1 text-xs font-bold text-slate-700 hover:text-amber-700"
+                      >
+                        <Images className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Photos ({resource.images?.length || 0})</span>
+                      </button>
+                    )}
                     {caps.canManagePricing && (
                       <button
                         type="button"
@@ -883,6 +1015,164 @@ export function ResourcesManager({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODALE 4 : GALERIE PHOTOS MULTI-IMAGES (ADMIN) */}
+      {/* ===================================================================== */}
+      {galleryTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full border border-slate-200 shadow-xl overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                  Médias &amp; Vitrine • ADMIN
+                </span>
+                <h3 className="text-base font-bold text-slate-900">
+                  Galerie Photos : {galleryTarget.name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGalleryTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 overflow-y-auto">
+              {/* Upload fichier local + ajout URL */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="flex flex-col items-center justify-center gap-2 p-4 rounded-xl border-2 border-dashed border-amber-300 bg-amber-50/50 hover:bg-amber-50 cursor-pointer text-center transition-colors">
+                  <Upload className="w-5 h-5 text-amber-700" />
+                  <span className="text-xs font-bold text-slate-900">
+                    {isUploadingImage
+                      ? "Téléversement en cours..."
+                      : "Téléverser une image (JPEG, PNG, WebP ≤ 5 Mo)"}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/avif"
+                    disabled={isUploadingImage || galleryImages.length >= 12}
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                </label>
+
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+                  <label className="block text-[11px] font-bold uppercase text-slate-600">
+                    Ou coller une URL externe
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={manualImageUrl}
+                      onChange={(e) => setManualImageUrl(e.target.value)}
+                      placeholder="https://images.unsplash.com/..."
+                      className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={galleryImages.length >= 12}
+                      onClick={handleAddManualUrl}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+                    >
+                      <ImagePlus className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {galleryImages.length === 0 ? (
+                <div className="p-6 rounded-2xl border border-dashed border-slate-200 text-center text-xs text-slate-500">
+                  Aucune photo enregistrée pour cette ressource. Ajoutez au moins
+                  une image de couverture.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+                  {galleryImages.map((url, idx) => (
+                    <div
+                      key={`${url}-${idx}`}
+                      className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50 flex flex-col"
+                    >
+                      <div className="relative h-28 bg-slate-200">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={url}
+                          alt={`Aperçu ${idx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                        {idx === 0 && (
+                          <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-extrabold">
+                            Couverture
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2 flex items-center justify-between gap-1 bg-white">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveGalleryImage(idx, -1)}
+                            className="p-1 rounded-md border border-slate-200 hover:bg-slate-100 disabled:opacity-30"
+                            title="Déplacer à gauche"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === galleryImages.length - 1}
+                            onClick={() => moveGalleryImage(idx, 1)}
+                            className="p-1 rounded-md border border-slate-200 hover:bg-slate-100 disabled:opacity-30"
+                            title="Déplacer à droite"
+                          >
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGalleryImages((prev) =>
+                              prev.filter((_, i) => i !== idx)
+                            )
+                          }
+                          className="p-1 rounded-md text-red-600 hover:bg-red-50"
+                          title="Retirer de la galerie"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
+              <span className="text-xs text-slate-500">
+                {galleryImages.length} / 12 photo(s)
+              </span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setGalleryTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-sm font-medium hover:bg-white"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  disabled={isPending || isUploadingImage}
+                  onClick={handleSaveGallery}
+                  className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 font-bold text-sm"
+                >
+                  {isPending ? "Enregistrement..." : "Enregistrer la galerie"}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

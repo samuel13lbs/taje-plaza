@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma";
+import { isDemoFallbackEnabled } from "@/lib/runtime-config";
 import {
   FALLBACK_INVENTORY_ITEMS,
   FALLBACK_RESOURCES,
@@ -58,18 +59,20 @@ export default async function PublicBookingPage({
       updatedAt: i.updatedAt.toISOString(),
       stockMovements: [],
     }));
-  } catch {
+  } catch (error) {
+    if (!isDemoFallbackEnabled()) {
+      throw error;
+    }
     resources = FALLBACK_RESOURCES;
     inventory = FALLBACK_INVENTORY_ITEMS;
   }
 
   const rawMode = searchParams?.mode;
-  const initialMode: BookingMode =
+  const hasExplicitMode =
     rawMode === "EVENT_ONLY" ||
     rawMode === "STAY_ONLY" ||
-    rawMode === "PACK_COMBINED"
-      ? rawMode
-      : "PACK_COMBINED";
+    rawMode === "PACK_COMBINED";
+  const initialMode: BookingMode = hasExplicitMode ? rawMode : "PACK_COMBINED";
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-8">
@@ -91,6 +94,7 @@ export default async function PublicBookingPage({
         resources={resources}
         inventory={inventory}
         initialMode={initialMode}
+        hasExplicitMode={hasExplicitMode}
         preselectedResourceId={searchParams?.resourceId}
       />
     </div>

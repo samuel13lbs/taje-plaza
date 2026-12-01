@@ -4,6 +4,7 @@ import { ArrowLeft } from "lucide-react";
 import prisma from "@/lib/prisma";
 import { getAdminSession } from "@/lib/auth";
 import { ROLE_METADATA } from "@/lib/rbac";
+import { isDemoFallbackEnabled } from "@/lib/runtime-config";
 import {
   FALLBACK_INVENTORY_ITEMS,
   FALLBACK_RESOURCES,
@@ -14,7 +15,11 @@ import { StaffBookingFormClient } from "@/components/admin/StaffBookingFormClien
 
 export const dynamic = "force-dynamic";
 
-export default async function NewStaffReservationPage() {
+export default async function NewStaffReservationPage(props: {
+  searchParams?:
+    | Promise<{ resourceId?: string; startDate?: string }>
+    | { resourceId?: string; startDate?: string };
+}) {
   const session = await getAdminSession();
   if (
     !session ||
@@ -22,6 +27,15 @@ export default async function NewStaffReservationPage() {
   ) {
     redirect("/forbidden?from=/admin/reservations/new");
   }
+
+  const sp = (await props.searchParams) ?? {};
+  const rawResourceId =
+    typeof sp.resourceId === "string" ? sp.resourceId.trim() : "";
+  const rawStartDate =
+    typeof sp.startDate === "string" ? sp.startDate.trim() : "";
+  const preselectedStartDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStartDate)
+    ? rawStartDate
+    : undefined;
 
   let resources: SerializedResource[] = [];
   let inventory: SerializedInventoryItem[] = [];
@@ -63,6 +77,9 @@ export default async function NewStaffReservationPage() {
       stockMovements: [],
     }));
   } catch (error) {
+    if (!isDemoFallbackEnabled()) {
+      throw error;
+    }
     console.warn(
       "Mode Démo sur /admin/reservations/new (PostgreSQL indisponible) :",
       error
@@ -73,6 +90,10 @@ export default async function NewStaffReservationPage() {
   }
 
   const meta = ROLE_METADATA[session.role];
+  const preselectedResourceId =
+    rawResourceId && resources.some((r) => r.id === rawResourceId)
+      ? rawResourceId
+      : undefined;
 
   return (
     <div className="space-y-6">
@@ -108,6 +129,8 @@ export default async function NewStaffReservationPage() {
         inventory={inventory}
         userRole={session.role}
         usingFallbackData={usingFallbackData}
+        preselectedResourceId={preselectedResourceId}
+        preselectedStartDate={preselectedStartDate}
       />
     </div>
   );

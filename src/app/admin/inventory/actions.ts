@@ -3,8 +3,16 @@
 import { revalidatePath } from "next/cache";
 import { InventoryCategory, StockMovementType } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { requireStaffRole } from "@/lib/auth";
+import { writeAuditLog } from "@/lib/audit";
+import { requireActiveStaffRole } from "@/lib/staff-guard";
 import { runSerializableTransaction } from "@/lib/transactions";
+import {
+  createInventoryItemSchema,
+  formatZodError,
+  restockInventorySchema,
+  stockOutSchema,
+  updateInventoryPricingSchema,
+} from "@/lib/validation";
 
 export type ActionState = {
   success: boolean;
@@ -19,49 +27,28 @@ export async function createInventoryItem(
   formData: FormData
 ): Promise<ActionState> {
   try {
-    await requireStaffRole(["ADMIN", "STOCK_MANAGER"]);
-    const name = (formData.get("name") as string)?.trim();
-    const categoryRaw = formData.get("category") as string;
-    const unitPrice = parseFloat(formData.get("unitPrice") as string);
-    const replacementCostRaw = formData.get("replacementCost") as string;
-    const initialQuantity = parseInt(
-      (formData.get("totalQuantity") as string) || "0",
-      10
-    );
-    const minStockAlert = parseInt(
-      (formData.get("minStockAlert") as string) || "10",
-      10
-    );
+    await requireActiveStaffRole(["ADMIN", "STOCK_MANAGER"]);
+    const parsed = createInventoryItemSchema.safeParse({
+      name: formData.get("name"),
+      category: formData.get("category"),
+      unitPrice: formData.get("unitPrice"),
+      replacementCost: formData.get("replacementCost"),
+      totalQuantity: formData.get("totalQuantity") || "0",
+      minStockAlert: formData.get("minStockAlert") || "10",
+    });
 
-    if (!name) {
-      return { success: false, message: "Le nom de l'article est obligatoire." };
+    if (!parsed.success) {
+      return { success: false, message: formatZodError(parsed.error) };
     }
 
-    if (
-      categoryRaw !== InventoryCategory.EQUIPMENT &&
-      categoryRaw !== InventoryCategory.CONSUMABLE
-    ) {
-      return { success: false, message: "Catégorie d'inventaire invalide." };
-    }
-
-    if (isNaN(unitPrice) || unitPrice < 0) {
-      return {
-        success: false,
-        message: "Le prix unitaire doit être un montant valide.",
-      };
-    }
-
-    if (isNaN(initialQuantity) || initialQuantity < 0) {
-      return {
-        success: false,
-        message: "La quantité initiale doit être supérieure ou égale à 0.",
-      };
-    }
-
-    const replacementCost =
-      categoryRaw === InventoryCategory.EQUIPMENT && replacementCostRaw
-        ? parseFloat(replacementCostRaw)
-        : null;
+    const {
+      name,
+      category: categoryRaw,
+      unitPrice,
+      replacementCost,
+      totalQuantity: initialQuantity,
+      minStockAlert,
+    } = parsed.data;
 
     await prisma.$transaction(async (tx) => {
       const createdItem = await tx.inventoryItem.create({
@@ -72,7 +59,7 @@ export async function createInventoryItem(
           replacementCost,
           totalQuantity: initialQuantity,
           availableQty: initialQuantity,
-          minStockAlert: isNaN(minStockAlert) ? 10 : minStockAlert,
+          minStockAlert,
         },
       });
 
@@ -115,23 +102,18 @@ export async function restockInventoryItem(
   formData: FormData
 ): Promise<ActionState> {
   try {
-    await requireStaffRole(["ADMIN", "STOCK_MANAGER"]);
-    const inventoryItemId = formData.get("inventoryItemId") as string;
-    const quantity = parseInt(formData.get("quantity") as string, 10);
-    const description =
-      (formData.get("description") as string)?.trim() ||
-      "Réapprovisionnement manuel du stock";
+    await requireActiveStaffRole(["ADMIN", "STOCK_MANAGER"]);
+    const parsed = restockInventorySchema.safeParse({
+      inventoryItemId: formData.get("inventoryItemId"),
+      quantity: formData.get("quantity"),
+      description: (formData.get("description") as string) || undefined,
+    });
 
-    if (!inventoryItemId) {
-      return { success: false, message: "Identifiant d'article manquant." };
+    if (!parsed.success) {
+      return { success: false, message: formatZodError(parsed.error) };
     }
 
-    if (isNaN(quantity) || quantity <= 0) {
-      return {
-        success: false,
-        message: "La quantité à réapprovisionner doit être supérieure à 0.",
-      };
-    }
+    const { inventoryItemId, quantity, description } = parsed.data;
 
     const updated = await prisma.$transaction(async (tx) => {
       const item = await tx.inventoryItem.findUnique({
@@ -189,31 +171,23 @@ export async function recordStockOut(
   formData: FormData
 ): Promise<ActionState> {
   try {
-    await requireStaffRole(["ADMIN", "STOCK_MANAGER"]);
-    const inventoryItemId = formData.get("inventoryItemId") as string;
-    const quantity = parseInt(formData.get("quantity") as string, 10);
-    const movementTypeRaw =
-      (formData.get("type") as StockMovementType) ||
-      StockMovementType.CONSUMPTION;
-    const description =
-      (formData.get("description") as string)?.trim() ||
-      "Sortie de stock enregistrée depuis le back-office";
+    await requireActiveStaffRole(["ADMIN", "STOCK_MANAGER"]);
+    const parsed = stockOutSchema.safeParse({
+      inventoryItemId: formData.get("inventoryItemId"),
+      quantity: formData.get("quantity"),
+      type: (formData.get("type") as string) || StockMovementType.CONSUMPTION,
+      description: (formData.get("description") as string) || undefined,
+    });
 
-    const allowedStockOutTypes: StockMovementType[] = [
-      StockMovementType.CONSUMPTION,
-      StockMovementType.DAMAGE,
-      StockMovementType.CORRECTION,
-    ];
-    const movementType = allowedStockOutTypes.includes(movementTypeRaw)
-      ? movementTypeRaw
-      : StockMovementType.CONSUMPTION;
-
-    if (!inventoryItemId || isNaN(quantity) || quantity <= 0) {
+    if (!parsed.success) {
       return {
         success: false,
-        message: "Veuillez saisir une quantité valide supérieure à 0.",
+        message: formatZodError(parsed.error),
       };
     }
+
+    const { inventoryItemId, quantity, type, description } = parsed.data;
+    const movementType = type as StockMovementType;
 
     const updated = await runSerializableTransaction(async (tx) => {
       const item = await tx.inventoryItem.findUnique({
@@ -277,29 +251,29 @@ export async function updateInventoryPricingAction(
   formData: FormData
 ): Promise<ActionState> {
   try {
-    await requireStaffRole(["ADMIN"]);
-    const inventoryItemId = (formData.get("inventoryItemId") as string)?.trim();
-    const name = (formData.get("name") as string)?.trim();
-    const unitPrice = parseFloat(formData.get("unitPrice") as string);
-    const replacementCostRaw = formData.get("replacementCost") as string;
-    const minStockAlert = parseInt(
-      (formData.get("minStockAlert") as string) || "10",
-      10
-    );
+    const actor = await requireActiveStaffRole(["ADMIN"]);
+    const parsed = updateInventoryPricingSchema.safeParse({
+      inventoryItemId: formData.get("inventoryItemId"),
+      name: formData.get("name"),
+      unitPrice: formData.get("unitPrice"),
+      replacementCost: formData.get("replacementCost"),
+      minStockAlert: formData.get("minStockAlert") || undefined,
+    });
 
-    if (!inventoryItemId || !name) {
+    if (!parsed.success) {
       return {
         success: false,
-        message: "Identifiant et désignation de l'article obligatoires.",
+        message: formatZodError(parsed.error),
       };
     }
 
-    if (isNaN(unitPrice) || unitPrice < 0) {
-      return {
-        success: false,
-        message: "Le prix unitaire doit être un montant valide.",
-      };
-    }
+    const {
+      inventoryItemId,
+      name,
+      unitPrice,
+      replacementCost: parsedReplacementCost,
+      minStockAlert,
+    } = parsed.data;
 
     const updated = await runSerializableTransaction(async (tx) => {
       const existing = await tx.inventoryItem.findUnique({
@@ -311,26 +285,40 @@ export async function updateInventoryPricingAction(
 
       const replacementCost =
         existing.category === InventoryCategory.EQUIPMENT &&
-        replacementCostRaw !== ""
-          ? parseFloat(replacementCostRaw)
+        parsedReplacementCost !== null
+          ? parsedReplacementCost
           : existing.replacementCost;
 
-      if (
-        replacementCost !== null &&
-        (isNaN(Number(replacementCost)) || Number(replacementCost) < 0)
-      ) {
-        throw new Error("Le coût de remplacement doit être valide.");
-      }
-
-      return tx.inventoryItem.update({
+      const res = await tx.inventoryItem.update({
         where: { id: inventoryItemId },
         data: {
           name,
           unitPrice,
           replacementCost,
-          minStockAlert: isNaN(minStockAlert) ? existing.minStockAlert : minStockAlert,
+          minStockAlert:
+            typeof minStockAlert === "number"
+              ? minStockAlert
+              : existing.minStockAlert,
         },
       });
+
+      await writeAuditLog(tx, {
+        actorId: actor.sub,
+        actorEmail: actor.email,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: "INVENTORY_PRICING_UPDATED",
+        entityType: "InventoryItem",
+        entityId: res.id,
+        summary: `Tarif modifié pour "${res.name}" : ${Number(existing.unitPrice)} → ${unitPrice} FCFA`,
+        metadata: {
+          previousUnitPrice: Number(existing.unitPrice),
+          nextUnitPrice: unitPrice,
+          replacementCost: replacementCost !== null ? Number(replacementCost) : null,
+        },
+      });
+
+      return res;
     });
 
     revalidatePath("/admin/inventory");
@@ -361,7 +349,7 @@ export async function deleteInventoryItemAction(
   inventoryItemId: string
 ): Promise<ActionState> {
   try {
-    await requireStaffRole(["ADMIN"]);
+    const actor = await requireActiveStaffRole(["ADMIN"]);
     if (!inventoryItemId) {
       return { success: false, message: "Identifiant d'article manquant." };
     }
@@ -394,6 +382,17 @@ export async function deleteInventoryItemAction(
 
       await tx.inventoryItem.delete({
         where: { id: inventoryItemId },
+      });
+
+      await writeAuditLog(tx, {
+        actorId: actor.sub,
+        actorEmail: actor.email,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: "INVENTORY_ITEM_DELETED",
+        entityType: "InventoryItem",
+        entityId: item.id,
+        summary: `Suppression de l'article d'inventaire "${item.name}"`,
       });
 
       return item.name;

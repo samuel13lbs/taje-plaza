@@ -14,6 +14,7 @@ import {
   verifyPasswordPbkdf2,
 } from "@/lib/auth";
 import { isStaffRole } from "@/lib/rbac";
+import { formatZodError, loginSchema } from "@/lib/validation";
 
 export interface LoginActionResult {
   success: boolean;
@@ -148,18 +149,24 @@ function constantTimeStringMatch(a: string, b: string): boolean {
 export async function loginAdminAction(
   formData: FormData
 ): Promise<LoginActionResult> {
-  const rawEmail = (formData.get("email") as string) || "";
-  const password = (formData.get("password") as string) || "";
-  const rawCallbackUrl = (formData.get("callbackUrl") as string) || "";
+  const parsed = loginSchema.safeParse({
+    email: formData.get("email"),
+    password: formData.get("password"),
+    callbackUrl: (formData.get("callbackUrl") as string) || "",
+  });
 
-  const cleanEmail = rawEmail.trim().toLowerCase();
-  if (!cleanEmail || !password) {
+  if (!parsed.success) {
     return {
       success: false,
-      message:
-        "Veuillez renseigner votre adresse email professionnelle et votre mot de passe.",
+      message: formatZodError(parsed.error),
     };
   }
+
+  const {
+    email: cleanEmail,
+    password,
+    callbackUrl: rawCallbackUrl,
+  } = parsed.data;
 
   const rateKey = getClientIdentifier(cleanEmail);
   const rateStatus = checkRateLimit(rateKey);
@@ -175,8 +182,10 @@ export async function loginAdminAction(
     email: string;
     name: string;
     role: StaffRole;
+    tokenVersion: number;
   } | null = null;
   let clientRoleRejected = false;
+  let inactiveAccountRejected = false;
 
   const fallbackEntry = OFFICIAL_ACCOUNTS_DIRECTORY.find(
     (u) => u.email.toLowerCase() === cleanEmail
@@ -190,6 +199,8 @@ export async function loginAdminAction(
     if (dbUser) {
       if (dbUser.role === "CLIENT" || !isStaffRole(dbUser.role)) {
         clientRoleRejected = true;
+      } else if (!dbUser.isActive) {
+        inactiveAccountRejected = true;
       } else {
         let isPasswordValid = false;
         if (dbUser.passwordHash.startsWith("pbkdf2$")) {
@@ -223,21 +234,27 @@ export async function loginAdminAction(
             email: dbUser.email,
             name: `${dbUser.firstName} ${dbUser.lastName}`.trim(),
             role: dbUser.role,
+            tokenVersion: dbUser.tokenVersion,
           };
         }
       }
     } else if (fallbackEntry) {
-      if (fallbackEntry.role === "CLIENT") {
-        clientRoleRejected = true;
-      } else if (
-        constantTimeStringMatch(password, fallbackEntry.defaultPassword)
-      ) {
-        authenticatedStaff = {
-          id: fallbackEntry.id,
-          email: fallbackEntry.email,
-          name: `${fallbackEntry.firstName} ${fallbackEntry.lastName}`,
-          role: fallbackEntry.role,
-        };
+      // N'autorise le répertoire statique de secours que si la base n'est pas encore initialisée (0 utilisateur)
+      const existingUsersCount = await prisma.user.count();
+      if (existingUsersCount === 0) {
+        if (fallbackEntry.role === "CLIENT") {
+          clientRoleRejected = true;
+        } else if (
+          constantTimeStringMatch(password, fallbackEntry.defaultPassword)
+        ) {
+          authenticatedStaff = {
+            id: fallbackEntry.id,
+            email: fallbackEntry.email,
+            name: `${fallbackEntry.firstName} ${fallbackEntry.lastName}`,
+            role: fallbackEntry.role,
+            tokenVersion: 0,
+          };
+        }
       }
     }
   } catch {
@@ -253,6 +270,7 @@ export async function loginAdminAction(
           email: fallbackEntry.email,
           name: `${fallbackEntry.firstName} ${fallbackEntry.lastName}`,
           role: fallbackEntry.role,
+          tokenVersion: 0,
         };
       }
     }
@@ -264,6 +282,14 @@ export async function loginAdminAction(
       success: false,
       message:
         "Accès refusé (Rôle CLIENT) : ce profil est réservé aux réservations sur la vitrine publique (/booking) et n'est pas habilité pour l'administration ou /staff.",
+    };
+  }
+
+  if (inactiveAccountRejected) {
+    recordFailedAttempt(rateKey);
+    return {
+      success: false,
+      message: "Ce compte a été désactivé par l'administrateur.",
     };
   }
 
@@ -282,6 +308,7 @@ export async function loginAdminAction(
     email: authenticatedStaff.email,
     name: authenticatedStaff.name,
     role: authenticatedStaff.role,
+    tv: authenticatedStaff.tokenVersion,
   });
 
   const cookieStore = cookies();

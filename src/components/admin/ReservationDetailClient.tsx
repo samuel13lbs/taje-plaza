@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { ReservationStatus } from "@prisma/client";
 import {
+  SerializedCautionSettlement,
   SerializedInventoryItem,
   SerializedReservation,
 } from "@/lib/fallback-data";
@@ -48,8 +49,10 @@ import {
   deletePaymentAction,
   adjustReservationCautionAction,
   deleteReservationAction,
+  recordSettlementAction,
 } from "@/app/admin/reservations/actions";
 import { getRoleCapabilities, StaffRole } from "@/lib/rbac";
+import { isPendingOptionExpired } from "@/lib/reservation-status";
 import { useAdminToast } from "@/components/admin/AdminToastContext";
 import {
   buildWhatsAppClosureSummaryMessage,
@@ -123,7 +126,7 @@ export function ReservationDetailClient({
   const suggestedDeposit =
     remainingBalance > 0
       ? reservation.depositPaid === 0
-        ? Math.round(reservation.totalAmount * 0.4)
+        ? Math.round(reservation.totalAmount * 0.5)
         : remainingBalance
       : 0;
 
@@ -832,6 +835,119 @@ export function ReservationDetailClient({
   const isConfirmedOrInProgress =
     reservation.status === "CONFIRMED" || reservation.status === "IN_PROGRESS";
 
+  const settlementsList: SerializedCautionSettlement[] =
+    reservation.settlements ?? [];
+  const cautionRefundedTotal = settlementsList
+    .filter((s) => s.type === "CAUTION_REFUND")
+    .reduce((sum, s) => sum + s.amount, 0);
+  const paymentRefundedTotal = settlementsList
+    .filter((s) => s.type === "PAYMENT_REFUND")
+    .reduce((sum, s) => sum + s.amount, 0);
+  const netCautionRefundable = validatedSettlement
+    ? validatedSettlement.cautionToRefund
+    : Math.max(0, reservation.cautionPaid - previouslyDeductedTotal);
+  const remainingCautionToRefund = Math.max(
+    0,
+    netCautionRefundable - cautionRefundedTotal
+  );
+  const remainingPaymentRefundable = Math.max(
+    0,
+    reservation.depositPaid - paymentRefundedTotal
+  );
+
+  const [settlementType, setSettlementType] = useState<
+    "CAUTION_REFUND" | "PAYMENT_REFUND"
+  >("CAUTION_REFUND");
+  const [settlementAmount, setSettlementAmount] = useState<string>(
+    remainingCautionToRefund > 0 ? String(remainingCautionToRefund) : ""
+  );
+  const [settlementMethod, setSettlementMethod] = useState<
+    "MOBILE_MONEY" | "CASH" | "BANK_TRANSFER" | "CREDIT_CARD"
+  >("CASH");
+  const [settlementRef, setSettlementRef] = useState("");
+  const [settlementNotes, setSettlementNotes] = useState("");
+
+  function handleSettlementTypeChange(
+    nextType: "CAUTION_REFUND" | "PAYMENT_REFUND"
+  ) {
+    setSettlementType(nextType);
+    const suggested =
+      nextType === "CAUTION_REFUND"
+        ? remainingCautionToRefund
+        : remainingPaymentRefundable;
+    setSettlementAmount(suggested > 0 ? String(suggested) : "");
+  }
+
+  function handleSettlementSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const numericAmount = Number(settlementAmount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setFeedback({
+        type: "error",
+        text: "Veuillez saisir un montant valide supérieur à 0.",
+      });
+      return;
+    }
+
+    const fd = new FormData();
+    fd.set("reservationId", reservation.id);
+    fd.set("type", settlementType);
+    fd.set("amount", String(numericAmount));
+    fd.set("paymentMethod", settlementMethod);
+    if (settlementRef.trim()) fd.set("reference", settlementRef.trim());
+    if (settlementNotes.trim()) fd.set("notes", settlementNotes.trim());
+
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await recordSettlementAction(fd);
+
+      if (res.success && res.settlement) {
+        const created = res.settlement;
+        setReservation((prev) => ({
+          ...prev,
+          settlements: [created, ...(prev.settlements ?? [])],
+        }));
+        setSettlementRef("");
+        setSettlementNotes("");
+        setSettlementAmount("");
+        setFeedback({ type: "success", text: res.message });
+        return;
+      }
+
+      if (usingFallbackData && !isSecurityRejection(res.message)) {
+        const simulated: SerializedCautionSettlement = {
+          id: `demo-settlement-${Date.now()}`,
+          reservationId: reservation.id,
+          type: settlementType,
+          amount: numericAmount,
+          paymentMethod: settlementMethod,
+          reference: settlementRef.trim() || null,
+          notes: settlementNotes.trim() || null,
+          processedBy: "Mode Démo",
+          settledAt: new Date().toISOString(),
+        };
+        setReservation((prev) => ({
+          ...prev,
+          settlements: [simulated, ...(prev.settlements ?? [])],
+        }));
+        setSettlementRef("");
+        setSettlementNotes("");
+        setSettlementAmount("");
+        setFeedback({
+          type: "success",
+          text: `${
+            settlementType === "CAUTION_REFUND"
+              ? "Restitution de caution"
+              : "Remboursement client"
+          } de ${formatCurrency(numericAmount)} enregistré (Mode Démo).`,
+        });
+        return;
+      }
+
+      setFeedback({ type: "error", text: res.message });
+    });
+  }
+
   return (
     <div className="space-y-6">
       {/* Barre d'actions supérieure (masquée à l'impression) */}
@@ -864,6 +980,28 @@ export function ReservationDetailClient({
               >
                 {reservation.status}
               </span>
+              {reservation.status === "PENDING" && reservation.expiresAt && (
+                <span
+                  className={cn(
+                    "px-2.5 py-0.5 rounded-full text-[11px] font-bold border",
+                    isPendingOptionExpired(
+                      reservation.status,
+                      reservation.expiresAt
+                    )
+                      ? "bg-red-50 text-red-700 border-red-200"
+                      : "bg-amber-50 text-amber-800 border-amber-200"
+                  )}
+                >
+                  {isPendingOptionExpired(
+                    reservation.status,
+                    reservation.expiresAt
+                  )
+                    ? "Option expirée"
+                    : `Option valable jusqu'au ${new Date(
+                        reservation.expiresAt
+                      ).toLocaleDateString("fr-FR")}`}
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-500">
               Client : {reservation.user.firstName} {reservation.user.lastName}
@@ -924,6 +1062,17 @@ export function ReservationDetailClient({
             <Printer className="w-4 h-4" />
             <span>Documents Officiels (Contrat, Fiche &amp; Facture)</span>
           </Link>
+
+          {reservation.status !== "COMPLETED" &&
+            reservation.status !== "CANCELLED" && (
+              <Link
+                href={`/admin/reservations/${reservation.id}/edit`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Modifier le dossier</span>
+              </Link>
+            )}
 
           {userRole === "ADMIN" && (
             <Link
@@ -1658,12 +1807,12 @@ export function ReservationDetailClient({
                           type="button"
                           onClick={() =>
                             setPaymentAmount(
-                              Math.round(reservation.totalAmount * 0.4)
+                              Math.round(reservation.totalAmount * 0.5)
                             )
                           }
                           className="text-amber-700 hover:underline font-semibold"
                         >
-                          Acompte 40%
+                          Acompte 50%
                         </button>
                         <span>•</span>
                         <button
@@ -1832,7 +1981,11 @@ export function ReservationDetailClient({
                 <div className="pt-2 border-t border-slate-100 flex justify-end">
                   <button
                     type="button"
-                    disabled={isPending || reservation.status === "IN_PROGRESS"}
+                    disabled={
+                      isPending ||
+                      reservation.status === "IN_PROGRESS" ||
+                      reservation.status === "COMPLETED"
+                    }
                     onClick={handleDeleteReservation}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-bold text-red-700 disabled:opacity-40 transition-colors"
                     title="Supprimer définitivement ce dossier sans paiements actifs (ADMIN)"
@@ -2270,6 +2423,246 @@ export function ReservationDetailClient({
               </div>
             </div>
           </form>
+
+          {/* Suivi des Restitutions de Caution & Remboursements Clients */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="p-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                  <Banknote className="w-5 h-5 text-emerald-600" />
+                  <span>
+                    Suivi des Restitutions de Caution &amp; Remboursements
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Enregistrez ici la remise effective de la caution après
+                  déduction de casse (ou un remboursement d&apos;acompte
+                  validé par l&apos;ADMIN).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700">
+                  Caution nette : {formatCurrency(netCautionRefundable)}
+                </span>
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                  Déjà restitué : {formatCurrency(cautionRefundedTotal)}
+                </span>
+                <span
+                  className={cn(
+                    "px-3 py-1 rounded-full text-xs font-bold",
+                    remainingCautionToRefund > 0
+                      ? "bg-amber-100 text-amber-900"
+                      : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                  )}
+                >
+                  Reste à rendre : {formatCurrency(remainingCautionToRefund)}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Formulaire d'enregistrement de restitution / remboursement */}
+              <form
+                onSubmit={handleSettlementSubmit}
+                className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4"
+              >
+                <h4 className="text-sm font-bold text-slate-900">
+                  Enregistrer un reversement client
+                </h4>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Nature de l&apos;opération
+                    </label>
+                    <select
+                      value={settlementType}
+                      disabled={isPending}
+                      onChange={(e) =>
+                        handleSettlementTypeChange(
+                          e.target.value as "CAUTION_REFUND" | "PAYMENT_REFUND"
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900"
+                    >
+                      <option value="CAUTION_REFUND">
+                        Restitution de caution (max{" "}
+                        {formatCurrency(remainingCautionToRefund)})
+                      </option>
+                      {userRole === "ADMIN" && (
+                        <option value="PAYMENT_REFUND">
+                          Remboursement paiement/acompte (max{" "}
+                          {formatCurrency(remainingPaymentRefundable)})
+                        </option>
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Montant versé (FCFA)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      step="100"
+                      required
+                      disabled={isPending}
+                      value={settlementAmount}
+                      onChange={(e) => setSettlementAmount(e.target.value)}
+                      placeholder="Ex: 50000"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Mode de règlement
+                    </label>
+                    <select
+                      value={settlementMethod}
+                      disabled={isPending}
+                      onChange={(e) =>
+                        setSettlementMethod(
+                          e.target.value as
+                            | "MOBILE_MONEY"
+                            | "CASH"
+                            | "BANK_TRANSFER"
+                            | "CREDIT_CARD"
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-900"
+                    >
+                      <option value="CASH">Espèces (Caisse)</option>
+                      <option value="MOBILE_MONEY">Mobile Money</option>
+                      <option value="BANK_TRANSFER">Virement Bancaire</option>
+                      <option value="CREDIT_CARD">Carte Bancaire</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Référence reçu / ID Transaction
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isPending}
+                      value={settlementRef}
+                      onChange={(e) => setSettlementRef(e.target.value)}
+                      placeholder="Ex: OM-RET-9821"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Note / Motif (Optionnel)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={isPending}
+                    value={settlementNotes}
+                    onChange={(e) => setSettlementNotes(e.target.value)}
+                    placeholder="Ex: Caution restituée en main propre après inventaire complet"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-900"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={
+                    isPending ||
+                    (settlementType === "CAUTION_REFUND" &&
+                      remainingCautionToRefund <= 0) ||
+                    (settlementType === "PAYMENT_REFUND" &&
+                      remainingPaymentRefundable <= 0)
+                  }
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-sm transition-colors"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    {isPending
+                      ? "Enregistrement..."
+                      : settlementType === "CAUTION_REFUND"
+                      ? "Confirmer la restitution de caution"
+                      : "Confirmer le remboursement client"}
+                  </span>
+                </button>
+              </form>
+
+              {/* Historique des restitutions et remboursements */}
+              <div className="space-y-3">
+                <h4 className="text-sm font-bold text-slate-900">
+                  Historique des reversements ({settlementsList.length})
+                </h4>
+
+                {settlementsList.length === 0 ? (
+                  <div className="p-6 rounded-2xl border border-dashed border-slate-200 text-center text-xs text-slate-500">
+                    Aucune restitution de caution ni aucun remboursement
+                    enregistré sur ce dossier pour le moment.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-semibold">
+                        <tr>
+                          <th className="py-2.5 px-3">Date &amp; Opérateur</th>
+                          <th className="py-2.5 px-3">Type &amp; Mode</th>
+                          <th className="py-2.5 px-3 text-right">Montant</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {settlementsList.map((st) => (
+                          <tr key={st.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-3">
+                              <div className="font-semibold text-slate-800">
+                                {new Date(st.settledAt).toLocaleDateString(
+                                  "fr-FR"
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                Par {st.processedBy}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={cn(
+                                  "inline-block px-2 py-0.5 rounded-full text-[10px] font-bold mb-1",
+                                  st.type === "CAUTION_REFUND"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-indigo-100 text-indigo-800"
+                                )}
+                              >
+                                {st.type === "CAUTION_REFUND"
+                                  ? "Restitution Caution"
+                                  : "Remboursement Paiement"}
+                              </span>
+                              <div className="text-[11px] text-slate-600">
+                                {PAYMENT_METHOD_LABELS[st.paymentMethod]?.label ??
+                                  st.paymentMethod}
+                                {st.reference ? ` • ${st.reference}` : ""}
+                              </div>
+                              {st.notes && (
+                                <div className="text-[11px] text-slate-500 italic">
+                                  {st.notes}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-extrabold text-emerald-700">
+                              {formatCurrency(st.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

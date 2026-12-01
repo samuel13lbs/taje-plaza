@@ -69,7 +69,7 @@ export interface WhatsAppReservationContext {
 export function buildWhatsAppQuoteRequestMessage(
   ctx: WhatsAppReservationContext
 ): string {
-  const recommendedDeposit = Math.round(ctx.totalAmount * 0.4);
+  const recommendedDeposit = Math.round(ctx.totalAmount * 0.5);
   const linesText =
     ctx.resources.length > 0
       ? ctx.resources.map((r) => `• ${r.name} (${formatCurrency(r.price)})`).join("\n")
@@ -93,7 +93,7 @@ export function buildWhatsAppQuoteRequestMessage(
       ? `🛡️ *Caution matériel prévue (restituable) :* ${formatCurrency(ctx.cautionPaid)}`
       : null,
     "",
-    `Pour bloquer définitivement vos dates sur notre planning, merci de bien vouloir verser un *acompte de confirmation de 40% soit ${formatCurrency(recommendedDeposit)}* (Mobile Money, espèces ou virement bancaire) en précisant la référence *${ctx.reference}*.`,
+    `Pour bloquer définitivement vos dates sur notre planning, merci de bien vouloir verser un *acompte de confirmation de 50% soit ${formatCurrency(recommendedDeposit)}* (Mobile Money, espèces ou virement bancaire) en précisant la référence *${ctx.reference}*.`,
     "",
     `Cordialement,`,
     `La Direction — Complexe PLAZA`,

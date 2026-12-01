@@ -155,6 +155,14 @@ export function evaluateRouteAccess(
       };
     }
 
+    if (pathname === "/admin/users" || pathname.startsWith("/admin/users/")) {
+      return {
+        allowed: false,
+        reason:
+          "La gestion des comptes utilisateurs et du journal d'audit est réservée à l'Administrateur.",
+      };
+    }
+
     if (
       pathname === "/admin/inventory" ||
       pathname.startsWith("/admin/inventory/")

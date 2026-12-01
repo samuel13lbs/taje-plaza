@@ -1,5 +1,6 @@
 import { Prisma, ReservationStatus } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { buildActiveReservationWhere } from "@/lib/reservation-expiry";
 
 type DbClient = Prisma.TransactionClient | typeof prisma;
 
@@ -56,7 +57,7 @@ export async function getEquipmentAvailabilityForPeriod(
     where: {
       inventoryItemId: { in: items.map((i) => i.id) },
       reservation: {
-        status: { in: EQUIPMENT_BLOCKING_STATUSES },
+        ...buildActiveReservationWhere(new Date()),
         ...(options.excludeReservationId
           ? { id: { not: options.excludeReservationId } }
           : {}),

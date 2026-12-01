@@ -1,11 +1,25 @@
-import { getReservationsAndResources } from "@/lib/reservations-queries";
+import { redirect } from "next/navigation";
+import { getAdminSession } from "@/lib/auth";
+import { getCalendarWindowData } from "@/lib/reservations-queries";
 import { ReservationsDashboard } from "@/components/admin/ReservationsDashboard";
 
 export const dynamic = "force-dynamic";
 
 export default async function AdminCalendarPage() {
+  const session = await getAdminSession();
+  if (
+    !session ||
+    (session.role !== "ADMIN" && session.role !== "RECEPTIONIST")
+  ) {
+    redirect("/forbidden?from=/admin/calendar");
+  }
+
+  const now = new Date();
+  const windowStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const windowEnd = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
+
   const { reservations, resources, usingFallbackData } =
-    await getReservationsAndResources();
+    await getCalendarWindowData(windowStart, windowEnd);
 
   return (
     <div className="space-y-6">

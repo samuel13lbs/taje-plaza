@@ -1,10 +1,20 @@
+import { redirect } from "next/navigation";
 import prisma from "@/lib/prisma";
+import { getAdminSession } from "@/lib/auth";
+import { getRoleCapabilities } from "@/lib/rbac";
+import { isDemoFallbackEnabled } from "@/lib/runtime-config";
 import { FALLBACK_RESOURCES, SerializedResource } from "@/lib/fallback-data";
 import { StaffRoomsClient } from "@/components/staff/StaffRoomsClient";
 
 export const dynamic = "force-dynamic";
 
 export default async function StaffRoomsPage() {
+  const session = await getAdminSession();
+  const caps = getRoleCapabilities(session?.role);
+  if (!session || !caps.canAccessStaffRooms) {
+    redirect("/forbidden?from=/staff/rooms");
+  }
+
   let rooms: SerializedResource[] = [];
   let usingFallbackData = false;
 
@@ -40,7 +50,10 @@ export default async function StaffRoomsPage() {
         reason: b.reason,
       })),
     }));
-  } catch {
+  } catch (error) {
+    if (!isDemoFallbackEnabled()) {
+      throw error;
+    }
     rooms = FALLBACK_RESOURCES.filter((r) => r.type === "ROOM");
     usingFallbackData = true;
   }

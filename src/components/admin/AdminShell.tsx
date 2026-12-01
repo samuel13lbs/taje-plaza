@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Search,
@@ -10,21 +10,18 @@ import {
   Calendar,
   Hash,
   User,
+  Loader2,
 } from "lucide-react";
 import { AdminSidebar } from "@/components/admin/AdminSidebar";
 import { AdminToastProvider } from "@/components/admin/AdminToastContext";
+import {
+  searchAdminReservationsAction,
+  SearchableReservationSummary,
+} from "@/app/admin/search/actions";
 import { AdminSessionPayload } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
-export interface SearchableReservationSummary {
-  id: string;
-  reference: string;
-  clientName: string;
-  companyName: string | null;
-  phone: string;
-  status: string;
-  startDateLabel: string;
-}
+export type { SearchableReservationSummary };
 
 const STATUS_BADGE_MAP: Record<string, { label: string; cls: string }> = {
   PENDING: {
@@ -51,18 +48,19 @@ const STATUS_BADGE_MAP: Record<string, { label: string; cls: string }> = {
 
 export function AdminShell({
   session,
-  searchableReservations = [],
   children,
 }: {
   session: AdminSessionPayload | null;
-  searchableReservations?: SearchableReservationSummary[];
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
   const router = useRouter();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [results, setResults] = useState<SearchableReservationSummary[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const requestIdRef = useRef(0);
 
   const canSearchReservations =
     session?.role === "ADMIN" || session?.role === "RECEPTIONIST";
@@ -95,33 +93,30 @@ export function AdminShell({
     }
   }, [searchOpen]);
 
-  const filteredResults = useMemo(() => {
-    const trimmed = query.trim().toLowerCase();
-    if (!trimmed) {
-      return searchableReservations.slice(0, 8);
-    }
-    const cleanPhoneQuery = trimmed.replace(/[\s\-().+]/g, "");
+  // Recherche serveur légère avec debounce 200ms et protection anti-course
+  useEffect(() => {
+    if (!searchOpen || !canSearchReservations) return;
 
-    return searchableReservations
-      .filter((r) => {
-        const refLower = r.reference.toLowerCase();
-        const refWithResAlias = refLower.replace(/^plz-/, "res-");
-        const nameLower = r.clientName.toLowerCase();
-        const companyLower = (r.companyName || "").toLowerCase();
-        const phoneLower = r.phone.toLowerCase();
-        const cleanPhone = r.phone.replace(/[\s\-().+]/g, "").toLowerCase();
+    const currentRequestId = ++requestIdRef.current;
+    setIsSearching(true);
 
-        return (
-          refLower.includes(trimmed) ||
-          refWithResAlias.includes(trimmed) ||
-          nameLower.includes(trimmed) ||
-          companyLower.includes(trimmed) ||
-          phoneLower.includes(trimmed) ||
-          (cleanPhoneQuery.length > 0 && cleanPhone.includes(cleanPhoneQuery))
-        );
-      })
-      .slice(0, 8);
-  }, [query, searchableReservations]);
+    const timer = setTimeout(async () => {
+      try {
+        const response = await searchAdminReservationsAction(query);
+        if (requestIdRef.current !== currentRequestId) return;
+        setResults(response.success ? response.results : []);
+      } catch {
+        if (requestIdRef.current !== currentRequestId) return;
+        setResults([]);
+      } finally {
+        if (requestIdRef.current === currentRequestId) {
+          setIsSearching(false);
+        }
+      }
+    }, 200);
+
+    return () => clearTimeout(timer);
+  }, [query, searchOpen, canSearchReservations]);
 
   function openReservation(id: string) {
     setSearchOpen(false);
@@ -204,16 +199,20 @@ export function AdminShell({
             className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
           >
             <div className="p-4 border-b border-slate-200 flex items-center gap-3 bg-slate-50">
-              <Search className="w-5 h-5 text-amber-600 shrink-0" />
+              {isSearching ? (
+                <Loader2 className="w-5 h-5 text-amber-600 animate-spin shrink-0" />
+              ) : (
+                <Search className="w-5 h-5 text-amber-600 shrink-0" />
+              )}
               <input
                 ref={inputRef}
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && filteredResults.length > 0) {
+                  if (e.key === "Enter" && results.length > 0) {
                     e.preventDefault();
-                    openReservation(filteredResults[0].id);
+                    openReservation(results[0].id);
                   }
                 }}
                 placeholder="Tapez un nom de client, téléphone (+225...) ou référence (RES-... / PLZ-...)"
@@ -239,13 +238,24 @@ export function AdminShell({
             </div>
 
             <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
-              {filteredResults.length === 0 ? (
+              {results.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-500">
-                  Aucun dossier correspondant à{" "}
-                  <strong className="text-slate-800">&laquo; {query} &raquo;</strong>.
+                  {isSearching ? (
+                    <span>Recherche des dossiers en cours...</span>
+                  ) : query.trim() ? (
+                    <span>
+                      Aucun dossier correspondant à{" "}
+                      <strong className="text-slate-800">
+                        &laquo; {query} &raquo;
+                      </strong>
+                      .
+                    </span>
+                  ) : (
+                    <span>Aucun dossier disponible pour le moment.</span>
+                  )}
                 </div>
               ) : (
-                filteredResults.map((r) => {
+                results.map((r) => {
                   const statusCfg = STATUS_BADGE_MAP[r.status] || {
                     label: r.status,
                     cls: "bg-slate-100 text-slate-700 border-slate-200",
@@ -299,8 +309,7 @@ export function AdminShell({
 
             <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
               <span>
-                {filteredResults.length} dossier(s) affiché(s) sur{" "}
-                {searchableReservations.length}
+                {results.length} dossier(s) affiché(s) (recherche serveur rapide)
               </span>
               <span>Entrée pour ouvrir • Échap pour fermer</span>
             </div>

@@ -5,6 +5,8 @@ import {
   PaymentMethod,
   PaymentStatus,
   ReservationStatus,
+  ResourceStatus,
+  SettlementType,
   StockMovementType,
 } from "@prisma/client";
 import prisma from "@/lib/prisma";
@@ -18,9 +20,25 @@ import {
   canTransitionManually,
   STATUS_LABELS_FR,
 } from "@/lib/reservation-status";
-import { requireStaffRole } from "@/lib/auth";
-import { executeCreateReservationInTx } from "@/lib/booking-creation";
+import { writeAuditLog } from "@/lib/audit";
+import { sendPaymentReceiptEmail } from "@/lib/notifications";
+import { requireActiveStaffRole } from "@/lib/staff-guard";
+import {
+  executeCreateReservationInTx,
+  executeUpdateReservationInTx,
+} from "@/lib/booking-creation";
 import { runSerializableTransaction } from "@/lib/transactions";
+import {
+  adjustCautionSchema,
+  damageReportPayloadSchema,
+  expressBeverageSchema,
+  formatZodError,
+  recordPaymentSchema,
+  recordSettlementSchema,
+  returnBeverageSchema,
+  staffReservationSchema,
+  updateReservationSchema,
+} from "@/lib/validation";
 
 export type ReservationActionResult = {
   success: boolean;
@@ -57,46 +75,30 @@ export async function recordDepositPayment(
   formData: FormData
 ): Promise<ReservationActionResult> {
   try {
-    await requireStaffRole(["ADMIN", "RECEPTIONIST"]);
-    const reservationId = formData.get("reservationId") as string;
-    const amount = parseFloat(formData.get("amount") as string);
-    const paymentMethod = formData.get("paymentMethod") as PaymentMethod;
+    const session = await requireActiveStaffRole(["ADMIN", "RECEPTIONIST"]);
+    const parsed = recordPaymentSchema.safeParse({
+      reservationId: formData.get("reservationId"),
+      amount: formData.get("amount"),
+      paymentMethod: formData.get("paymentMethod"),
+      reference: (formData.get("reference") as string) || undefined,
+    });
+
+    if (!parsed.success) {
+      return {
+        success: false,
+        message: formatZodError(parsed.error),
+      };
+    }
+
+    const { reservationId, amount, paymentMethod } = parsed.data;
     const reference =
-      (formData.get("reference") as string)?.trim() ||
-      `PAY-${Date.now().toString().slice(-6)}`;
-
-    if (!reservationId) {
-      return {
-        success: false,
-        message: "Identifiant de réservation manquant.",
-      };
-    }
-
-    if (isNaN(amount) || amount <= 0) {
-      return {
-        success: false,
-        message: "Le montant du paiement doit être supérieur à 0.",
-      };
-    }
-
-    const validMethods: PaymentMethod[] = [
-      PaymentMethod.MOBILE_MONEY,
-      PaymentMethod.CASH,
-      PaymentMethod.BANK_TRANSFER,
-      PaymentMethod.CREDIT_CARD,
-    ];
-
-    if (!validMethods.includes(paymentMethod)) {
-      return {
-        success: false,
-        message: "Mode de paiement invalide.",
-      };
-    }
+      parsed.data.reference || `PAY-${Date.now().toString().slice(-6)}`;
 
     const updatedInfo = await runSerializableTransaction(async (tx) => {
       const reservation = await tx.reservation.findUnique({
         where: { id: reservationId },
         include: {
+          user: true,
           items: true,
           invoices: true,
           equipments: {
@@ -223,21 +225,52 @@ export async function recordDepositPayment(
         data: {
           depositPaid: { increment: amount },
           status: nextStatus,
+          ...(nextStatus === ReservationStatus.CONFIRMED
+            ? { expiresAt: null }
+            : {}),
         },
+      });
+
+      await writeAuditLog(tx, {
+        actorId: session.sub,
+        actorEmail: session.email,
+        actorName: session.name,
+        actorRole: session.role,
+        action: "PAYMENT_RECORDED",
+        entityType: "Reservation",
+        entityId: reservation.id,
+        summary: `Encaissement de ${amount.toLocaleString("fr-FR")} FCFA (${paymentMethod}) sur #${reservation.reference}`,
+        metadata: { amount, paymentMethod, reference, nextStatus },
       });
 
       return {
         reference: updatedReservation.reference,
         status: updatedReservation.status,
         invoiceStatus: newPaymentStatus,
+        clientEmail: reservation.user.email,
+        clientName: `${reservation.user.firstName} ${reservation.user.lastName}`,
+        totalDepositPaid: Number(updatedReservation.depositPaid),
+        totalAmount: Number(reservation.totalAmount),
       };
     });
+
+    await sendPaymentReceiptEmail({
+      to: updatedInfo.clientEmail,
+      clientName: updatedInfo.clientName,
+      reference: updatedInfo.reference,
+      amountPaidNow: amount,
+      totalDepositPaid: updatedInfo.totalDepositPaid,
+      totalAmount: updatedInfo.totalAmount,
+      transactionId: reference,
+    }).catch(() => undefined);
 
     revalidatePath("/admin/reservations");
     revalidatePath(`/admin/reservations/${reservationId}`);
     revalidatePath(`/admin/reservations/${reservationId}/print`);
     revalidatePath("/admin/inventory");
+    revalidatePath("/admin/billing");
     revalidatePath("/admin");
+    revalidatePath("/suivi");
 
     return {
       success: true,
@@ -259,19 +292,24 @@ export async function recordDepositPayment(
  * Permet de changer manuellement le statut d'une réservation en respectant la machine à états métier :
  * - Interdit les transitions illégales (ex: CANCELLED -> COMPLETED ou passage direct en COMPLETED sans état des lieux)
  * - Si une réservation CONFIRMED est annulée (CANCELLED), réintègre les boissons non consommées en stock
- * - Si une réservation PENDING passe manuellement en CONFIRMED, déduit les boissons du stock.
+ * - Si une réservation PENDING passe manuellement en CONFIRMED, déduit les boissons du stock
+ * - Si passage en IN_PROGRESS (Check-in), bascule automatiquement les chambres liées en OCCUPIED.
  */
 export async function updateReservationStatusAction(
   reservationId: string,
   newStatus: ReservationStatus
 ): Promise<ReservationActionResult> {
   try {
-    await requireStaffRole(["ADMIN", "RECEPTIONIST"]);
+    const session = await requireActiveStaffRole(["ADMIN", "RECEPTIONIST"]);
     const updated = await runSerializableTransaction(async (tx) => {
       const reservation = await tx.reservation.findUnique({
         where: { id: reservationId },
         include: {
-          items: true,
+          items: {
+            include: {
+              resource: true,
+            },
+          },
           equipments: {
             include: {
               inventoryItem: true,
@@ -385,16 +423,52 @@ export async function updateReservationStatusAction(
         }
       }
 
-      return tx.reservation.update({
+      // Synchronisation automatique Check-in (IN_PROGRESS) -> Chambres liées en OCCUPIED
+      if (newStatus === ReservationStatus.IN_PROGRESS) {
+        const roomIds = reservation.items
+          .filter((item) => item.resource.type === "ROOM")
+          .map((item) => item.resourceId);
+
+        if (roomIds.length > 0) {
+          await tx.resource.updateMany({
+            where: { id: { in: roomIds } },
+            data: { status: ResourceStatus.OCCUPIED },
+          });
+        }
+      }
+
+      const saved = await tx.reservation.update({
         where: { id: reservationId },
-        data: { status: newStatus },
+        data: {
+          status: newStatus,
+          ...(newStatus === ReservationStatus.CONFIRMED
+            ? { expiresAt: null }
+            : {}),
+        },
       });
+
+      await writeAuditLog(tx, {
+        actorId: session.sub,
+        actorEmail: session.email,
+        actorName: session.name,
+        actorRole: session.role,
+        action: "RESERVATION_STATUS_CHANGED",
+        entityType: "Reservation",
+        entityId: reservation.id,
+        summary: `Statut #${reservation.reference} : ${reservation.status} → ${newStatus}`,
+        metadata: { from: reservation.status, to: newStatus },
+      });
+
+      return saved;
     });
 
     revalidatePath("/admin/reservations");
     revalidatePath(`/admin/reservations/${reservationId}`);
     revalidatePath(`/admin/reservations/${reservationId}/print`);
     revalidatePath("/admin/inventory");
+    revalidatePath("/admin/resources");
+    revalidatePath("/staff/rooms");
+    revalidatePath("/staff");
     revalidatePath("/admin");
 
     return {
@@ -425,24 +499,21 @@ export async function addExpressBeverageAction(
   formData: FormData
 ): Promise<ReservationActionResult> {
   try {
-    await requireStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
-    const reservationId = formData.get("reservationId") as string;
-    const inventoryItemId = formData.get("inventoryItemId") as string;
-    const quantity = parseInt(formData.get("quantity") as string, 10);
+    await requireActiveStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
+    const parsed = expressBeverageSchema.safeParse({
+      reservationId: formData.get("reservationId"),
+      inventoryItemId: formData.get("inventoryItemId"),
+      quantity: formData.get("quantity"),
+    });
 
-    if (!reservationId || !inventoryItemId) {
+    if (!parsed.success) {
       return {
         success: false,
-        message: "Réservation ou boisson non spécifiée.",
+        message: formatZodError(parsed.error),
       };
     }
 
-    if (isNaN(quantity) || quantity <= 0) {
-      return {
-        success: false,
-        message: "Veuillez saisir une quantité supérieure à 0.",
-      };
-    }
+    const { reservationId, inventoryItemId, quantity } = parsed.data;
 
     const info = await runSerializableTransaction(async (tx) => {
       const [reservation, item] = await Promise.all([
@@ -583,24 +654,21 @@ export async function returnUnopenedBeveragesAction(
   formData: FormData
 ): Promise<ReservationActionResult> {
   try {
-    await requireStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
-    const reservationId = formData.get("reservationId") as string;
-    const inventoryItemId = formData.get("inventoryItemId") as string;
-    const returnedQty = parseInt(formData.get("returnedQty") as string, 10);
+    await requireActiveStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
+    const parsed = returnBeverageSchema.safeParse({
+      reservationId: formData.get("reservationId"),
+      inventoryItemId: formData.get("inventoryItemId"),
+      returnedQty: formData.get("returnedQty"),
+    });
 
-    if (!reservationId || !inventoryItemId) {
+    if (!parsed.success) {
       return {
         success: false,
-        message: "Paramètres de retour manquants.",
+        message: formatZodError(parsed.error),
       };
     }
 
-    if (isNaN(returnedQty) || returnedQty <= 0) {
-      return {
-        success: false,
-        message: "La quantité retournée doit être supérieure à 0.",
-      };
-    }
+    const { reservationId, inventoryItemId, returnedQty } = parsed.data;
 
     const info = await runSerializableTransaction(async (tx) => {
       const [reservation, existingLine, item] = await Promise.all([
@@ -753,19 +821,30 @@ export async function submitPostEventDamageReport(
   payload: SubmitDamageReportPayload
 ): Promise<SubmitDamageReportResult> {
   try {
-    await requireStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
-    if (!payload.reservationId) {
+    const session = await requireActiveStaffRole([
+      "ADMIN",
+      "RECEPTIONIST",
+      "STOCK_MANAGER",
+    ]);
+    const parsed = damageReportPayloadSchema.safeParse(payload);
+    if (!parsed.success) {
       return {
         success: false,
-        message: "Identifiant de réservation manquant.",
+        message: formatZodError(parsed.error),
       };
     }
+    const validPayload = parsed.data;
 
     const settlement = await runSerializableTransaction(async (tx) => {
       const reservation = await tx.reservation.findUnique({
-        where: { id: payload.reservationId },
+        where: { id: validPayload.reservationId },
         include: {
           damageReports: true,
+          items: {
+            include: {
+              resource: true,
+            },
+          },
           equipments: {
             include: {
               inventoryItem: true,
@@ -799,7 +878,7 @@ export async function submitPostEventDamageReport(
 
       let totalDamageAmount = 0;
 
-      for (const line of payload.lines) {
+      for (const line of validPayload.lines) {
         const brokenQty = Math.max(0, Math.floor(Number(line.brokenQty) || 0));
         const lostQty = Math.max(0, Math.floor(Number(line.lostQty) || 0));
         const totalIncidentQty = brokenQty + lostQty;
@@ -820,11 +899,8 @@ export async function submitPostEventDamageReport(
         }
 
         const item = rentedEntry.inventoryItem;
-        if (item.availableQty < totalIncidentQty) {
-          throw new Error(
-            `Stock disponible insuffisant pour imputer ${totalIncidentQty} casse(s)/perte(s) sur "${item.name}" (${item.availableQty} en stock).`
-          );
-        }
+        const nextTotalQty = Math.max(0, item.totalQuantity - totalIncidentQty);
+        const nextAvailQty = Math.max(0, item.availableQty - totalIncidentQty);
 
         const replacementCostUnit = item.replacementCost
           ? Number(item.replacementCost)
@@ -842,7 +918,7 @@ export async function submitPostEventDamageReport(
             deductedAmount,
             notes:
               line.notes?.trim() ||
-              payload.generalNotes?.trim() ||
+              validPayload.generalNotes?.trim() ||
               `État des lieux post-événement #${reservation.reference} : ${brokenQty} cassé(s), ${lostQty} perdu(s)`,
           },
         });
@@ -850,8 +926,8 @@ export async function submitPostEventDamageReport(
         await tx.inventoryItem.update({
           where: { id: item.id },
           data: {
-            totalQuantity: { decrement: totalIncidentQty },
-            availableQty: { decrement: totalIncidentQty },
+            totalQuantity: nextTotalQty,
+            availableQty: nextAvailQty,
           },
         });
 
@@ -872,9 +948,46 @@ export async function submitPostEventDamageReport(
         },
       });
 
+      const roomIdsToClean = Array.from(
+        new Set(
+          reservation.items
+            .filter(
+              (item) =>
+                item.resource.type === "ROOM" &&
+                item.resource.status !== ResourceStatus.CLEANING &&
+                item.resource.status !== ResourceStatus.MAINTENANCE
+            )
+            .map((item) => item.resourceId)
+        )
+      );
+
+      if (roomIdsToClean.length > 0) {
+        await tx.resource.updateMany({
+          where: { id: { in: roomIdsToClean } },
+          data: { status: ResourceStatus.CLEANING },
+        });
+      }
+
       const cautionPaid = Number(reservation.cautionPaid);
       const cautionToRefund = Math.max(0, cautionPaid - totalDamageAmount);
       const extraBalanceDue = Math.max(0, totalDamageAmount - cautionPaid);
+
+      await writeAuditLog(tx, {
+        actorId: session.sub,
+        actorEmail: session.email,
+        actorName: session.name,
+        actorRole: session.role,
+        action: "DAMAGE_REPORT_SUBMITTED",
+        entityType: "Reservation",
+        entityId: reservation.id,
+        summary: `Clôture & état des lieux #${reservation.reference} (casse/perte : ${totalDamageAmount.toLocaleString("fr-FR")} FCFA, caution restituable : ${cautionToRefund.toLocaleString("fr-FR")} FCFA).`,
+        metadata: {
+          totalDamageAmount,
+          cautionToRefund,
+          extraBalanceDue,
+          roomsMovedToCleaning: roomIdsToClean.length,
+        },
+      });
 
       return {
         reference: reservation.reference,
@@ -886,16 +999,18 @@ export async function submitPostEventDamageReport(
     });
 
     revalidatePath("/admin/reservations");
-    revalidatePath(`/admin/reservations/${payload.reservationId}`);
-    revalidatePath(`/admin/reservations/${payload.reservationId}/print`);
+    revalidatePath(`/admin/reservations/${validPayload.reservationId}`);
+    revalidatePath(`/admin/reservations/${validPayload.reservationId}/print`);
     revalidatePath("/admin/inventory");
+    revalidatePath("/admin/resources");
     revalidatePath("/admin/equipment-sheets");
     revalidatePath("/admin/billing");
     revalidatePath("/admin/calendar");
     revalidatePath("/admin");
     revalidatePath("/staff");
+    revalidatePath("/staff/rooms");
     revalidatePath("/staff/inventory-check");
-    revalidatePath(`/staff/inventory-check/${payload.reservationId}`);
+    revalidatePath(`/staff/inventory-check/${validPayload.reservationId}`);
 
     return {
       success: true,
@@ -952,7 +1067,7 @@ export async function createStaffReservationAction(
   input: CreateStaffReservationInput
 ): Promise<CreateStaffReservationResult> {
   try {
-    const session = await requireStaffRole(["ADMIN", "RECEPTIONIST"]);
+    const session = await requireActiveStaffRole(["ADMIN", "RECEPTIONIST"]);
 
     const hasCustomPricing =
       (input.customTotalAmount !== undefined &&
@@ -968,50 +1083,29 @@ export async function createStaffReservationAction(
       };
     }
 
-    const startDate = new Date(input.startDate);
-    const endDate = new Date(input.endDate);
-    if (
-      isNaN(startDate.getTime()) ||
-      isNaN(endDate.getTime()) ||
-      endDate <= startDate
-    ) {
+    const parsed = staffReservationSchema.safeParse(input);
+    if (!parsed.success) {
       return {
         success: false,
-        message: "Les dates de réservation sont invalides.",
+        message: formatZodError(parsed.error),
       };
     }
 
-    if (!input.selectedResourceIds || input.selectedResourceIds.length === 0) {
-      return {
-        success: false,
-        message: "Veuillez sélectionner au moins une salle ou chambre.",
-      };
-    }
-
-    if (
-      !input.client.firstName?.trim() ||
-      !input.client.lastName?.trim() ||
-      !input.client.email?.trim() ||
-      !input.client.phone?.trim()
-    ) {
-      return {
-        success: false,
-        message: "Veuillez renseigner les coordonnées complètes du client.",
-      };
-    }
+    const startDate = new Date(parsed.data.startDate);
+    const endDate = new Date(parsed.data.endDate);
 
     const created = await runSerializableTransaction((tx) =>
       executeCreateReservationInTx(tx, {
         startDate,
         endDate,
-        selectedResourceIds: input.selectedResourceIds,
-        selectedInventory: input.selectedInventory,
-        client: input.client,
+        selectedResourceIds: parsed.data.selectedResourceIds,
+        selectedInventory: parsed.data.selectedInventory,
+        client: parsed.data.client,
         adminOverrides:
           session.role === "ADMIN"
             ? {
-                customTotalAmount: input.customTotalAmount,
-                customCautionAmount: input.customCautionAmount,
+                customTotalAmount: parsed.data.customTotalAmount,
+                customCautionAmount: parsed.data.customCautionAmount,
               }
             : undefined,
       })
@@ -1052,7 +1146,7 @@ export async function deletePaymentAction(
   reservationId: string
 ): Promise<ReservationActionResult> {
   try {
-    await requireStaffRole(["ADMIN"]);
+    const session = await requireActiveStaffRole(["ADMIN"]);
     if (!paymentId || !reservationId) {
       return {
         success: false,
@@ -1120,6 +1214,18 @@ export async function deletePaymentAction(
         data: { depositPaid: totalDepositPaid },
       });
 
+      await writeAuditLog(tx, {
+        actorId: session.sub,
+        actorEmail: session.email,
+        actorName: session.name,
+        actorRole: session.role,
+        action: "PAYMENT_DELETED",
+        entityType: "Reservation",
+        entityId: reservationId,
+        summary: `Suppression paiement de ${deletedAmount.toLocaleString("fr-FR")} FCFA sur #${payment.invoice.reservation.reference}.`,
+        metadata: { paymentId, deletedAmount, totalDepositPaid },
+      });
+
       return {
         reference: payment.invoice.reservation.reference,
         deletedAmount,
@@ -1156,17 +1262,21 @@ export async function adjustReservationCautionAction(
   formData: FormData
 ): Promise<ReservationActionResult> {
   try {
-    await requireStaffRole(["ADMIN"]);
-    const reservationId = (formData.get("reservationId") as string)?.trim();
-    const newCaution = parseFloat(formData.get("cautionPaid") as string);
-    const reason = (formData.get("reason") as string)?.trim();
+    const session = await requireActiveStaffRole(["ADMIN"]);
+    const parsed = adjustCautionSchema.safeParse({
+      reservationId: formData.get("reservationId"),
+      cautionPaid: formData.get("cautionPaid"),
+      reason: (formData.get("reason") as string) || undefined,
+    });
 
-    if (!reservationId || isNaN(newCaution) || newCaution < 0) {
+    if (!parsed.success) {
       return {
         success: false,
-        message: "Montant de caution invalide (doit être >= 0).",
+        message: formatZodError(parsed.error),
       };
     }
+
+    const { reservationId, cautionPaid: newCaution, reason } = parsed.data;
 
     const updated = await runSerializableTransaction(async (tx) => {
       const reservation = await tx.reservation.findUnique({
@@ -1184,13 +1294,31 @@ export async function adjustReservationCautionAction(
         ? [reservation.notes, auditEntry].filter(Boolean).join(" | ")
         : reservation.notes;
 
-      return tx.reservation.update({
+      const nextCautionRecord = await tx.reservation.update({
         where: { id: reservationId },
         data: {
           cautionPaid: newCaution,
           notes: nextNotes,
         },
       });
+
+      await writeAuditLog(tx, {
+        actorId: session.sub,
+        actorEmail: session.email,
+        actorName: session.name,
+        actorRole: session.role,
+        action: "CAUTION_ADJUSTED",
+        entityType: "Reservation",
+        entityId: reservationId,
+        summary: `Ajustement manuel caution #${nextCautionRecord.reference} à ${newCaution.toLocaleString("fr-FR")} FCFA${reason ? ` (${reason})` : ""}.`,
+        metadata: {
+          previousCaution: Number(reservation.cautionPaid),
+          newCaution,
+          reason: reason ?? null,
+        },
+      });
+
+      return nextCautionRecord;
     });
 
     revalidatePath("/admin/reservations");
@@ -1224,7 +1352,7 @@ export async function deleteReservationAction(
   reservationId: string
 ): Promise<ReservationActionResult> {
   try {
-    await requireStaffRole(["ADMIN"]);
+    const session = await requireActiveStaffRole(["ADMIN"]);
     if (!reservationId) {
       return { success: false, message: "Identifiant de réservation manquant." };
     }
@@ -1234,6 +1362,7 @@ export async function deleteReservationAction(
         where: { id: reservationId },
         include: {
           invoices: { include: { payments: true } },
+          equipments: { include: { inventoryItem: true } },
         },
       });
 
@@ -1250,10 +1379,37 @@ export async function deleteReservationAction(
         );
       }
 
-      if (reservation.status === ReservationStatus.IN_PROGRESS) {
+      if (
+        reservation.status === ReservationStatus.IN_PROGRESS ||
+        reservation.status === ReservationStatus.COMPLETED
+      ) {
         throw new Error(
-          "Impossible de supprimer un événement actuellement en cours (IN_PROGRESS)."
+          "Impossible de supprimer un événement en cours (IN_PROGRESS) ou déjà clôturé (COMPLETED)."
         );
+      }
+
+      // Si le dossier était CONFIRMED (sans paiement), réintègre les boissons déduites à la confirmation
+      if (reservation.status === ReservationStatus.CONFIRMED) {
+        for (const eq of reservation.equipments) {
+          if (eq.inventoryItem.category === "CONSUMABLE" && eq.quantity > 0) {
+            await tx.inventoryItem.update({
+              where: { id: eq.inventoryItemId },
+              data: {
+                availableQty: { increment: eq.quantity },
+                totalQuantity: { increment: eq.quantity },
+              },
+            });
+
+            await tx.stockMovement.create({
+              data: {
+                inventoryItemId: eq.inventoryItemId,
+                type: StockMovementType.CORRECTION,
+                quantity: Math.abs(eq.quantity),
+                description: `Réintégration boissons suite à la suppression du dossier confirmé #${reservation.reference}`,
+              },
+            });
+          }
+        }
       }
 
       for (const inv of reservation.invoices) {
@@ -1263,6 +1419,18 @@ export async function deleteReservationAction(
       await tx.reservationEquipment.deleteMany({ where: { reservationId } });
       await tx.reservationItem.deleteMany({ where: { reservationId } });
       await tx.reservation.delete({ where: { id: reservationId } });
+
+      await writeAuditLog(tx, {
+        actorId: session.sub,
+        actorEmail: session.email,
+        actorName: session.name,
+        actorRole: session.role,
+        action: "RESERVATION_DELETED",
+        entityType: "Reservation",
+        entityId: reservationId,
+        summary: `Suppression définitive du dossier #${reservation.reference}.`,
+        metadata: { reference: reservation.reference },
+      });
 
       return reservation.reference;
     });
@@ -1285,6 +1453,300 @@ export async function deleteReservationAction(
         error instanceof Error
           ? error.message
           : "Impossible de supprimer la réservation.",
+    };
+  }
+}
+
+export interface UpdateReservationActionInput {
+  reservationId: string;
+  startDate: string;
+  endDate: string;
+  selectedResourceIds: string[];
+  selectedInventory: Array<{ inventoryItemId: string; quantity: number }>;
+  notes?: string;
+  customTotalAmount?: number | null;
+  customCautionAmount?: number | null;
+}
+
+export interface RecordSettlementResult extends ReservationActionResult {
+  settlement?: {
+    id: string;
+    reservationId: string;
+    type: SettlementType;
+    amount: number;
+    paymentMethod: PaymentMethod;
+    reference: string | null;
+    notes: string | null;
+    processedBy: string;
+    settledAt: string;
+  };
+}
+
+/**
+ * Met à jour transactionnellement les dates, espaces, quantités et notes d'un dossier existant
+ * (PENDING ou CONFIRMED), recalcule le total, la caution et la facture, et journalise l'audit.
+ */
+export async function updateReservationAction(
+  input: UpdateReservationActionInput
+): Promise<ReservationActionResult> {
+  try {
+    const session = await requireActiveStaffRole(["ADMIN", "RECEPTIONIST"]);
+
+    const hasCustomPricing =
+      (input.customTotalAmount !== undefined &&
+        input.customTotalAmount !== null) ||
+      (input.customCautionAmount !== undefined &&
+        input.customCautionAmount !== null);
+
+    if (hasCustomPricing && session.role !== "ADMIN") {
+      return {
+        success: false,
+        message:
+          "Accès refusé : seul le rôle ADMIN peut surcharger le montant total ou la caution.",
+      };
+    }
+
+    const parsed = updateReservationSchema.safeParse(input);
+    if (!parsed.success) {
+      return {
+        success: false,
+        message: formatZodError(parsed.error),
+      };
+    }
+
+    const startDate = new Date(parsed.data.startDate);
+    const endDate = new Date(parsed.data.endDate);
+
+    const updated = await runSerializableTransaction(async (tx) => {
+      const result = await executeUpdateReservationInTx(tx, {
+        reservationId: parsed.data.reservationId,
+        startDate,
+        endDate,
+        selectedResourceIds: parsed.data.selectedResourceIds,
+        selectedInventory: parsed.data.selectedInventory,
+        notes: parsed.data.notes,
+        adminOverrides:
+          session.role === "ADMIN"
+            ? {
+                customTotalAmount: parsed.data.customTotalAmount,
+                customCautionAmount: parsed.data.customCautionAmount,
+              }
+            : undefined,
+      });
+
+      await writeAuditLog(tx, {
+        actorId: session.sub,
+        actorEmail: session.email,
+        actorName: session.name,
+        actorRole: session.role,
+        action: "RESERVATION_UPDATED",
+        entityType: "Reservation",
+        entityId: result.reservationId,
+        summary: `Modification du dossier #${result.reference} (Total : ${result.totalAmount.toLocaleString("fr-FR")} FCFA, Caution : ${result.cautionAmount.toLocaleString("fr-FR")} FCFA).`,
+        metadata: {
+          startDate: parsed.data.startDate,
+          endDate: parsed.data.endDate,
+          resourceCount: parsed.data.selectedResourceIds.length,
+          inventoryCount: parsed.data.selectedInventory.length,
+          totalAmount: result.totalAmount,
+          cautionAmount: result.cautionAmount,
+        },
+      });
+
+      return result;
+    });
+
+    revalidatePath("/admin");
+    revalidatePath("/admin/calendar");
+    revalidatePath("/admin/reservations");
+    revalidatePath(`/admin/reservations/${updated.reservationId}`);
+    revalidatePath(`/admin/reservations/${updated.reservationId}/edit`);
+    revalidatePath(`/admin/reservations/${updated.reservationId}/print`);
+    revalidatePath("/admin/inventory");
+    revalidatePath("/admin/billing");
+    revalidatePath("/admin/equipment-sheets");
+    revalidatePath("/staff");
+    revalidatePath("/booking");
+
+    return {
+      success: true,
+      message: `Dossier #${updated.reference} mis à jour avec succès (Nouveau total : ${updated.totalAmount.toLocaleString("fr-FR")} FCFA).`,
+    };
+  } catch (error: unknown) {
+    console.error("Erreur updateReservationAction:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Impossible de modifier la réservation.",
+    };
+  }
+}
+
+/**
+ * Enregistre une restitution de caution (`CAUTION_REFUND` : ADMIN/RECEPTIONIST)
+ * ou un remboursement d'acompte/paiement (`PAYMENT_REFUND` : ADMIN uniquement).
+ */
+export async function recordSettlementAction(
+  formData: FormData
+): Promise<RecordSettlementResult> {
+  try {
+    const session = await requireActiveStaffRole(["ADMIN", "RECEPTIONIST"]);
+
+    const parsed = recordSettlementSchema.safeParse({
+      reservationId: formData.get("reservationId"),
+      type: formData.get("type"),
+      amount: formData.get("amount"),
+      paymentMethod: formData.get("paymentMethod"),
+      reference: (formData.get("reference") as string) || undefined,
+      notes: (formData.get("notes") as string) || undefined,
+    });
+
+    if (!parsed.success) {
+      return {
+        success: false,
+        message: formatZodError(parsed.error),
+      };
+    }
+
+    const { reservationId, type, amount, paymentMethod, reference, notes } =
+      parsed.data;
+
+    if (type === "PAYMENT_REFUND" && session.role !== "ADMIN") {
+      return {
+        success: false,
+        message:
+          "Accès refusé : seul un administrateur (ADMIN) peut enregistrer un remboursement d'acompte ou de paiement.",
+      };
+    }
+
+    const result = await runSerializableTransaction(async (tx) => {
+      const reservation = await tx.reservation.findUnique({
+        where: { id: reservationId },
+        include: {
+          damageReports: true,
+          settlements: true,
+          invoices: true,
+        },
+      });
+
+      if (!reservation) {
+        throw new Error("Réservation introuvable.");
+      }
+
+      if (type === "CAUTION_REFUND") {
+        const cautionPaid = Number(reservation.cautionPaid);
+        const totalDamages = reservation.damageReports.reduce(
+          (sum, d) => sum + Number(d.deductedAmount),
+          0
+        );
+        const netRefundable = Math.max(0, cautionPaid - totalDamages);
+        const alreadyRefunded = reservation.settlements
+          .filter((s) => s.type === SettlementType.CAUTION_REFUND)
+          .reduce((sum, s) => sum + Number(s.amount), 0);
+        const remaining = Math.max(0, netRefundable - alreadyRefunded);
+
+        if (amount > remaining) {
+          throw new Error(
+            `Montant (${amount.toLocaleString("fr-FR")} FCFA) supérieur au solde de caution restituable (${remaining.toLocaleString("fr-FR")} FCFA).`
+          );
+        }
+      } else {
+        const depositPaid = Number(reservation.depositPaid);
+        const alreadyRefunded = reservation.settlements
+          .filter((s) => s.type === SettlementType.PAYMENT_REFUND)
+          .reduce((sum, s) => sum + Number(s.amount), 0);
+        const remaining = Math.max(0, depositPaid - alreadyRefunded);
+
+        if (amount > remaining) {
+          throw new Error(
+            `Montant (${amount.toLocaleString("fr-FR")} FCFA) supérieur aux encaissements remboursables (${remaining.toLocaleString("fr-FR")} FCFA).`
+          );
+        }
+
+        if (alreadyRefunded + amount >= depositPaid && depositPaid > 0) {
+          const primaryInvoice = reservation.invoices[0];
+          if (primaryInvoice) {
+            await tx.invoice.update({
+              where: { id: primaryInvoice.id },
+              data: { paymentStatus: PaymentStatus.REFUNDED },
+            });
+          }
+        }
+      }
+
+      const createdSettlement = await tx.cautionSettlement.create({
+        data: {
+          reservationId: reservation.id,
+          type:
+            type === "PAYMENT_REFUND"
+              ? SettlementType.PAYMENT_REFUND
+              : SettlementType.CAUTION_REFUND,
+          amount,
+          paymentMethod: paymentMethod as PaymentMethod,
+          reference: reference || null,
+          notes: notes || null,
+          processedBy: session.name,
+        },
+      });
+
+      await writeAuditLog(tx, {
+        actorId: session.sub,
+        actorEmail: session.email,
+        actorName: session.name,
+        actorRole: session.role,
+        action:
+          type === "PAYMENT_REFUND"
+            ? "PAYMENT_REFUND_RECORDED"
+            : "CAUTION_REFUND_RECORDED",
+        entityType: "Reservation",
+        entityId: reservation.id,
+        summary: `${type === "PAYMENT_REFUND" ? "Remboursement paiement" : "Restitution caution"} de ${amount.toLocaleString("fr-FR")} FCFA sur #${reservation.reference} (${paymentMethod}).`,
+        metadata: {
+          settlementId: createdSettlement.id,
+          type,
+          amount,
+          paymentMethod,
+          reference: reference || null,
+        },
+      });
+
+      return {
+        reference: reservation.reference,
+        createdSettlement,
+      };
+    });
+
+    revalidatePath("/admin/reservations");
+    revalidatePath(`/admin/reservations/${reservationId}`);
+    revalidatePath(`/admin/reservations/${reservationId}/print`);
+    revalidatePath("/admin/billing");
+    revalidatePath("/admin");
+
+    return {
+      success: true,
+      message: `${type === "PAYMENT_REFUND" ? "Remboursement client" : "Restitution de caution"} de ${amount.toLocaleString("fr-FR")} FCFA enregistré pour #${result.reference}.`,
+      settlement: {
+        id: result.createdSettlement.id,
+        reservationId: result.createdSettlement.reservationId,
+        type: result.createdSettlement.type,
+        amount: Number(result.createdSettlement.amount),
+        paymentMethod: result.createdSettlement.paymentMethod,
+        reference: result.createdSettlement.reference,
+        notes: result.createdSettlement.notes,
+        processedBy: result.createdSettlement.processedBy,
+        settledAt: result.createdSettlement.settledAt.toISOString(),
+      },
+    };
+  } catch (error: unknown) {
+    console.error("Erreur recordSettlementAction:", error);
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Impossible d'enregistrer l'opération de remboursement / restitution.",
     };
   }
 }

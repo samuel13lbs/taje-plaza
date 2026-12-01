@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import prisma from "@/lib/prisma";
 import { getAdminSession } from "@/lib/auth";
+import { isDemoFallbackEnabled } from "@/lib/runtime-config";
 import {
   FALLBACK_INVENTORY_ITEMS,
   SerializedInventoryItem,
@@ -52,7 +53,10 @@ export default async function AdminInventoryPage() {
         createdAt: m.createdAt.toISOString(),
       })),
     }));
-  } catch {
+  } catch (error) {
+    if (!isDemoFallbackEnabled()) {
+      throw error;
+    }
     items = FALLBACK_INVENTORY_ITEMS;
     usingFallbackData = true;
   }

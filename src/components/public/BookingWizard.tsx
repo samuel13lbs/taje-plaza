@@ -43,6 +43,7 @@ interface BookingWizardProps {
   resources: SerializedResource[];
   inventory: SerializedInventoryItem[];
   initialMode?: BookingMode;
+  hasExplicitMode?: boolean;
   preselectedResourceId?: string;
 }
 
@@ -92,6 +93,7 @@ export function BookingWizard({
   resources,
   inventory,
   initialMode = "PACK_COMBINED",
+  hasExplicitMode = false,
   preselectedResourceId,
 }: BookingWizardProps) {
   const defaults = getDefaultDates();
@@ -103,7 +105,11 @@ export function BookingWizard({
   const [mode, setMode] = useState<BookingMode>(initialMode);
   const [startDate, setStartDate] = useState<string>(defaults.start);
   const [endDate, setEndDate] = useState<string>(defaults.end);
+  const [splitRoomDates, setSplitRoomDates] = useState<boolean>(false);
+  const [roomStartDate, setRoomStartDate] = useState<string>(defaults.start);
+  const [roomEndDate, setRoomEndDate] = useState<string>(defaults.end);
   const [durationDays, setDurationDays] = useState<number>(2);
+  const [roomDurationDays, setRoomDurationDays] = useState<number>(2);
   const [availabilities, setAvailabilities] = useState<
     Record<string, ResourceAvailabilityResult>
   >({});
@@ -157,6 +163,9 @@ export function BookingWizard({
           mode: BookingMode;
           startDate: string;
           endDate: string;
+          splitRoomDates: boolean;
+          roomStartDate: string;
+          roomEndDate: string;
           selectedResourceIds: string[];
           guestCountInput: number;
           quantities: Record<string, number>;
@@ -170,20 +179,64 @@ export function BookingWizard({
           notes: string;
         }>;
 
-        if (draft.mode && ["EVENT_ONLY", "STAY_ONLY", "PACK_COMBINED"].includes(draft.mode)) {
-          setMode(draft.mode);
+        const preselectedResource = preselectedResourceId
+          ? resources.find((r) => r.id === preselectedResourceId)
+          : undefined;
+
+        let effectiveMode: BookingMode = initialMode;
+        if (
+          !hasExplicitMode &&
+          draft.mode &&
+          ["EVENT_ONLY", "STAY_ONLY", "PACK_COMBINED"].includes(draft.mode)
+        ) {
+          effectiveMode = draft.mode;
         }
+        // Si une ressource est pré-sélectionnée dans l'URL, garantit une formule compatible
+        if (preselectedResource) {
+          if (
+            preselectedResource.type === "ROOM" &&
+            effectiveMode === "EVENT_ONLY"
+          ) {
+            effectiveMode = "PACK_COMBINED";
+          } else if (
+            preselectedResource.type === "VENUE" &&
+            effectiveMode === "STAY_ONLY"
+          ) {
+            effectiveMode = "PACK_COMBINED";
+          }
+        }
+        setMode(effectiveMode);
+
         if (typeof draft.startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(draft.startDate)) {
           setStartDate(draft.startDate);
         }
         if (typeof draft.endDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(draft.endDate)) {
           setEndDate(draft.endDate);
         }
+        if (typeof draft.splitRoomDates === "boolean") {
+          setSplitRoomDates(draft.splitRoomDates);
+        }
+        if (typeof draft.roomStartDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(draft.roomStartDate)) {
+          setRoomStartDate(draft.roomStartDate);
+        }
+        if (typeof draft.roomEndDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(draft.roomEndDate)) {
+          setRoomEndDate(draft.roomEndDate);
+        }
         if (Array.isArray(draft.selectedResourceIds)) {
           const merged = preselectedResourceId
-            ? Array.from(new Set([preselectedResourceId, ...draft.selectedResourceIds]))
+            ? hasExplicitMode
+              ? [preselectedResourceId]
+              : Array.from(new Set([preselectedResourceId, ...draft.selectedResourceIds]))
             : draft.selectedResourceIds;
-          setSelectedResourceIds(merged.filter((id) => typeof id === "string"));
+          const compatibleIds = merged.filter((id) => {
+            if (typeof id !== "string") return false;
+            const r = resources.find((item) => item.id === id);
+            if (!r) return false;
+            if (effectiveMode === "EVENT_ONLY") return r.type === "VENUE";
+            if (effectiveMode === "STAY_ONLY") return r.type === "ROOM";
+            return true;
+          });
+          setSelectedResourceIds(compatibleIds);
         }
         if (typeof draft.guestCountInput === "number" && draft.guestCountInput >= 1) {
           setGuestCountInput(Math.floor(draft.guestCountInput));
@@ -199,7 +252,9 @@ export function BookingWizard({
         if (typeof draft.companyName === "string") setCompanyName(draft.companyName);
         if (typeof draft.taxId === "string") setTaxId(draft.taxId);
         if (typeof draft.notes === "string") setNotes(draft.notes);
-        if (draft.step && [1, 2, 3, 4].includes(draft.step)) {
+        if (hasExplicitMode || preselectedResourceId) {
+          setStep(1);
+        } else if (draft.step && [1, 2, 3, 4].includes(draft.step)) {
           setStep(draft.step);
         }
         setDraftRestoredNotice(true);
@@ -209,7 +264,7 @@ export function BookingWizard({
     } finally {
       hasHydratedDraft.current = true;
     }
-  }, [preselectedResourceId]);
+  }, [hasExplicitMode, initialMode, preselectedResourceId, resources]);
 
   // Sauvegarde automatique continue dans localStorage
   useEffect(() => {
@@ -220,6 +275,9 @@ export function BookingWizard({
         mode,
         startDate,
         endDate,
+        splitRoomDates,
+        roomStartDate,
+        roomEndDate,
         selectedResourceIds,
         guestCountInput,
         quantities,
@@ -241,6 +299,9 @@ export function BookingWizard({
     mode,
     startDate,
     endDate,
+    splitRoomDates,
+    roomStartDate,
+    roomEndDate,
     selectedResourceIds,
     guestCountInput,
     quantities,
@@ -266,6 +327,9 @@ export function BookingWizard({
     setMode(initialMode);
     setStartDate(freshDates.start);
     setEndDate(freshDates.end);
+    setSplitRoomDates(false);
+    setRoomStartDate(freshDates.start);
+    setRoomEndDate(freshDates.end);
     setSelectedResourceIds(preselectedResourceId ? [preselectedResourceId] : []);
     setGuestCountInput(150);
     setPackAppliedMessage(null);
@@ -283,13 +347,20 @@ export function BookingWizard({
     setMobileQuoteExpanded(false);
   }
 
-  // Vérification automatique des disponibilités dès que startDate ou endDate change
+  // Vérification automatique des disponibilités dès que startDate / endDate ou dates Suites changent
   useEffect(() => {
     let active = true;
+    const useSplitRooms = mode === "PACK_COMBINED" && splitRoomDates;
     async function runCheck() {
       setIsCheckingAvail(true);
       setAvailError(null);
-      const res = await checkResourcesAvailability(startDate, endDate);
+      const res = await checkResourcesAvailability(
+        startDate,
+        endDate,
+        undefined,
+        useSplitRooms ? roomStartDate : undefined,
+        useSplitRooms ? roomEndDate : undefined
+      );
       if (!active) return;
       setIsCheckingAvail(false);
 
@@ -299,6 +370,7 @@ export function BookingWizard({
       }
 
       setDurationDays(res.durationDays);
+      setRoomDurationDays(res.roomDurationDays ?? res.durationDays);
       setAvailabilities(res.availabilities);
       setEquipmentAvailability(res.equipmentAvailability || {});
 
@@ -326,7 +398,7 @@ export function BookingWizard({
     return () => {
       active = false;
     };
-  }, [startDate, endDate]);
+  }, [startDate, endDate, mode, splitRoomDates, roomStartDate, roomEndDate]);
 
   // Filtrage des ressources selon la formule choisie à l'Étape 1
   const visibleResources = resources.filter((res) => {
@@ -337,6 +409,9 @@ export function BookingWizard({
 
   function handleModeChange(newMode: BookingMode) {
     setMode(newMode);
+    if (newMode !== "PACK_COMBINED") {
+      setSplitRoomDates(false);
+    }
     setSelectedResourceIds((prev) =>
       prev.filter((id) => {
         const r = resources.find((item) => item.id === id);
@@ -467,10 +542,23 @@ export function BookingWizard({
   }
 
   // Calculs financiers pour l'Étape 3 et la barre latérale
+  function getResourceWindow(r: SerializedResource) {
+    const useSplitRooms = mode === "PACK_COMBINED" && splitRoomDates;
+    if (useSplitRooms && r.type === "ROOM") {
+      return {
+        start: roomStartDate,
+        end: roomEndDate,
+        days: roomDurationDays,
+      };
+    }
+    return { start: startDate, end: endDate, days: durationDays };
+  }
+
   function getResourcePricing(r: SerializedResource) {
+    const win = getResourceWindow(r);
     return calculateResourceStayPricing({
-      startDate,
-      endDate,
+      startDate: win.start,
+      endDate: win.end,
       basePrice: r.basePrice,
       weekendPrice: r.weekendPrice,
     });
@@ -630,10 +718,14 @@ export function BookingWizard({
       }));
 
     startSubmitTransition(async () => {
+      const useSplitRooms = mode === "PACK_COMBINED" && splitRoomDates;
       const res = await submitPublicBooking({
         mode,
         startDate,
         endDate,
+        splitRoomDates: useSplitRooms,
+        roomStartDate: useSplitRooms ? roomStartDate : undefined,
+        roomEndDate: useSplitRooms ? roomEndDate : undefined,
         selectedResourceIds,
         selectedInventory: selectedInventoryPayload,
         client: {
@@ -728,6 +820,13 @@ export function BookingWizard({
 
         <div className="pt-4 flex flex-wrap items-center justify-center gap-4">
           <Link
+            href={`/suivi?ref=${encodeURIComponent(confirmedBooking.reference)}`}
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-sm shadow-sm transition-colors"
+          >
+            <Wallet className="w-4 h-4" />
+            <span>Suivre mon dossier &amp; Payer l&apos;acompte</span>
+          </Link>
+          <Link
             href="/"
             className="px-6 py-3 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold text-sm"
           >
@@ -737,7 +836,7 @@ export function BookingWizard({
             href="/admin"
             className="px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm"
           >
-            Voir dans le Back-Office ERP
+            Accès Staff ERP
           </Link>
         </div>
       </div>
@@ -935,7 +1034,7 @@ export function BookingWizard({
                   </div>
                 ) : (
                   <p className="text-xs text-slate-500">
-                    Durée calculée :{" "}
+                    Durée principale calculée :{" "}
                     <strong className="text-slate-900">
                       {durationDays}{" "}
                       {durationDays > 1 ? "jours / nuits" : "jour / nuit"}
@@ -943,6 +1042,66 @@ export function BookingWizard({
                     • Contrôle anti-surbooking actif (réservations &amp;
                     maintenances).
                   </p>
+                )}
+
+                {mode === "PACK_COMBINED" && (
+                  <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-3">
+                    <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-800 font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={splitRoomDates}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setSplitRoomDates(checked);
+                          if (checked) {
+                            setRoomStartDate(startDate);
+                            setRoomEndDate(endDate);
+                          }
+                        }}
+                        className="mt-0.5 w-4 h-4 rounded accent-amber-500"
+                      />
+                      <span>
+                        Dissocier les dates des Suites / Chambres (ex: louer la
+                        Grande Salle 1 jour, mais héberger les mariés / invités
+                        sur un séjour plus long)
+                      </span>
+                    </label>
+
+                    {splitRoomDates && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase text-amber-900 mb-1">
+                            Arrivée Suites / Chambres
+                          </label>
+                          <input
+                            type="date"
+                            value={roomStartDate}
+                            onChange={(e) => setRoomStartDate(e.target.value)}
+                            className="w-full px-3.5 py-2 rounded-xl border border-amber-300 bg-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-amber-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase text-amber-900 mb-1">
+                            Départ Suites / Chambres
+                          </label>
+                          <input
+                            type="date"
+                            value={roomEndDate}
+                            onChange={(e) => setRoomEndDate(e.target.value)}
+                            className="w-full px-3.5 py-2 rounded-xl border border-amber-300 bg-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-amber-500"
+                          />
+                        </div>
+                        <p className="sm:col-span-2 text-[11px] text-amber-900 font-medium">
+                          Séjour hébergement calculé :{" "}
+                          <strong>
+                            {roomDurationDays}{" "}
+                            {roomDurationDays > 1 ? "nuits" : "nuit"}
+                          </strong>{" "}
+                          (indépendant de la durée événement).
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -975,6 +1134,7 @@ export function BookingWizard({
                     const avail = availabilities[res.id];
                     const isAvailable = avail ? avail.isAvailable : true;
                     const isSelected = selectedResourceIds.includes(res.id);
+                    const rWin = getResourceWindow(res);
                     const pricing = getResourcePricing(res);
                     const displayedUnitRate =
                       pricing.hasWeekendRateApplied &&
@@ -1045,7 +1205,7 @@ export function BookingWizard({
                             {pricing.hasWeekendRateApplied &&
                             pricing.weekdayCount > 0
                               ? `${pricing.weekdayCount}j sem. + ${pricing.weekendDayCount}j WE`
-                              : `soit ${formatCurrency(pricing.totalPrice)} pour ${durationDays} j.`}
+                              : `soit ${formatCurrency(pricing.totalPrice)} pour ${rWin.days} j.`}
                           </span>
                           {res.weekendPrice !== null &&
                             !pricing.hasWeekendRateApplied && (
@@ -1428,6 +1588,7 @@ export function BookingWizard({
                 </h3>
                 <div className="rounded-2xl border border-slate-200 divide-y divide-slate-200">
                   {selectedResources.map((r) => {
+                    const rWin = getResourceWindow(r);
                     const pricing = getResourcePricing(r);
                     return (
                       <div
@@ -1437,6 +1598,14 @@ export function BookingWizard({
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <p className="font-bold text-slate-900">{r.name}</p>
+                            {mode === "PACK_COMBINED" &&
+                              splitRoomDates &&
+                              r.type === "ROOM" && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700">
+                                  {new Date(rWin.start).toLocaleDateString("fr-FR")} →{" "}
+                                  {new Date(rWin.end).toLocaleDateString("fr-FR")}
+                                </span>
+                              )}
                             {pricing.hasWeekendRateApplied && (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
                                 Tarif Week-end
@@ -1456,12 +1625,12 @@ export function BookingWizard({
                               ) : (
                                 <>
                                   {formatCurrency(pricing.weekendPrice)} ×{" "}
-                                  {durationDays} j. (Ven–Dim)
+                                  {rWin.days} j. (Ven–Dim)
                                 </>
                               )
                             ) : (
                               <>
-                                {formatCurrency(r.basePrice)} × {durationDays} j.
+                                {formatCurrency(r.basePrice)} × {rWin.days} j.
                               </>
                             )}
                           </p>
@@ -1783,6 +1952,15 @@ export function BookingWizard({
                 {new Date(endDate).toLocaleDateString("fr-FR")} ({durationDays}{" "}
                 {durationDays > 1 ? "jours" : "jour"})
               </p>
+              {mode === "PACK_COMBINED" && splitRoomDates && (
+                <p className="text-[11px] text-amber-300 mt-0.5 font-medium">
+                  Suites : du{" "}
+                  {new Date(roomStartDate).toLocaleDateString("fr-FR")} au{" "}
+                  {new Date(roomEndDate).toLocaleDateString("fr-FR")} (
+                  {roomDurationDays}{" "}
+                  {roomDurationDays > 1 ? "nuits" : "nuit"})
+                </p>
+              )}
             </div>
             <span className="px-2 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300 shrink-0">
               {draftRestoredNotice ? "Brouillon restauré" : "Sauvegarde auto"}
@@ -1892,6 +2070,14 @@ export function BookingWizard({
                 {formatCurrency(resourcesSubtotal)}
               </span>
             </div>
+            {mode === "PACK_COMBINED" && splitRoomDates && (
+              <div className="text-[11px] text-amber-300 font-medium">
+                Suites : du{" "}
+                {new Date(roomStartDate).toLocaleDateString("fr-FR")} au{" "}
+                {new Date(roomEndDate).toLocaleDateString("fr-FR")} (
+                {roomDurationDays} {roomDurationDays > 1 ? "nuits" : "nuit"})
+              </div>
+            )}
             <div className="flex items-center justify-between text-slate-300">
               <span>Matériel &amp; Boissons</span>
               <span className="font-bold text-white">

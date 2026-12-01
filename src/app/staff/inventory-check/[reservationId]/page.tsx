@@ -22,7 +22,8 @@ export default async function StaffInventoryCheckDetailPage({
   }
 
   const { reservation, usingFallbackData } = await getReservationById(
-    params.reservationId
+    params.reservationId,
+    { includeConsumables: false }
   );
 
   if (!reservation) {

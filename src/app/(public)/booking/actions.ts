@@ -8,10 +8,18 @@ import {
   FALLBACK_RESOURCES,
 } from "@/lib/fallback-data";
 import { getEquipmentAvailabilityForPeriod } from "@/lib/equipment-availability";
+import { buildActiveReservationWhere } from "@/lib/reservation-expiry";
+import { isDemoFallbackEnabled } from "@/lib/runtime-config";
+import {
+  availabilityDatesSchema,
+  formatZodError,
+  publicBookingSchema,
+} from "@/lib/validation";
 import {
   computeDurationDays,
   executeCreateReservationInTx,
 } from "@/lib/booking-creation";
+import { sendBookingConfirmationEmail } from "@/lib/notifications";
 import { runSerializableTransaction } from "@/lib/transactions";
 
 export type BookingMode = "EVENT_ONLY" | "STAY_ONLY" | "PACK_COMBINED";
@@ -26,6 +34,7 @@ export interface AvailabilityCheckResponse {
   success: boolean;
   message?: string;
   durationDays: number;
+  roomDurationDays?: number;
   availabilities: Record<string, ResourceAvailabilityResult>;
   /**
    * Quantité de matériel (EQUIPMENT) réellement louable sur la période demandée,
@@ -36,11 +45,14 @@ export interface AvailabilityCheckResponse {
 
 /**
  * Vérifie en temps réel la disponibilité des salles et chambres sur la période choisie
- * (Règle Métier #1 : Anti-Surbooking - vérifie les réservations actives ET les ResourceBlock de maintenance).
+ * (supporte optionnellement des dates dissociées pour les chambres `ROOM`).
  */
 export async function checkResourcesAvailability(
   startDateStr: string,
-  endDateStr: string
+  endDateStr: string,
+  excludeReservationId?: string,
+  roomStartDateStr?: string,
+  roomEndDateStr?: string
 ): Promise<AvailabilityCheckResponse> {
   if (!startDateStr || !endDateStr) {
     return {
@@ -52,54 +64,75 @@ export async function checkResourcesAvailability(
     };
   }
 
-  const startDate = new Date(startDateStr);
-  const endDate = new Date(endDateStr);
+  const parsedDates = availabilityDatesSchema.safeParse({
+    startDate: startDateStr,
+    endDate: endDateStr,
+  });
 
-  if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
+  if (!parsedDates.success) {
     return {
       success: false,
-      message: "Dates sélectionnées invalides.",
+      message: formatZodError(parsedDates.error),
       durationDays: 1,
       availabilities: {},
       equipmentAvailability: {},
     };
   }
 
-  if (endDate <= startDate) {
-    return {
-      success: false,
-      message: "La date de départ / fin doit être postérieure à la date d'arrivée / début.",
-      durationDays: 1,
-      availabilities: {},
-      equipmentAvailability: {},
-    };
+  let roomStartDate: Date | null = null;
+  let roomEndDate: Date | null = null;
+  let roomDurationDays: number | undefined;
+
+  if (roomStartDateStr || roomEndDateStr) {
+    const parsedRoomDates = availabilityDatesSchema.safeParse({
+      startDate: roomStartDateStr,
+      endDate: roomEndDateStr,
+    });
+    if (!parsedRoomDates.success) {
+      return {
+        success: false,
+        message: `Dates Suites / Chambres : ${formatZodError(parsedRoomDates.error)}`,
+        durationDays: 1,
+        availabilities: {},
+        equipmentAvailability: {},
+      };
+    }
+    roomStartDate = new Date(parsedRoomDates.data.startDate);
+    roomEndDate = new Date(parsedRoomDates.data.endDate);
+    roomDurationDays = computeDurationDays(roomStartDate, roomEndDate);
   }
+
+  const startDate = new Date(parsedDates.data.startDate);
+  const endDate = new Date(parsedDates.data.endDate);
+  const envStartDate =
+    roomStartDate && roomStartDate < startDate ? roomStartDate : startDate;
+  const envEndDate =
+    roomEndDate && roomEndDate > endDate ? roomEndDate : endDate;
 
   const durationDays = computeDurationDays(startDate, endDate);
   const availabilities: Record<string, ResourceAvailabilityResult> = {};
 
   try {
+    const now = new Date();
+
     const [resources, equipmentAvailability] = await Promise.all([
       prisma.resource.findMany({
         include: {
           blocks: {
             where: {
-              startDate: { lt: endDate },
-              endDate: { gt: startDate },
+              startDate: { lt: envEndDate },
+              endDate: { gt: envStartDate },
             },
           },
           reservationItems: {
             where: {
-              startDate: { lt: endDate },
-              endDate: { gt: startDate },
+              startDate: { lt: envEndDate },
+              endDate: { gt: envStartDate },
               reservation: {
-                status: {
-                  in: [
-                    ReservationStatus.CONFIRMED,
-                    ReservationStatus.IN_PROGRESS,
-                    ReservationStatus.PENDING,
-                  ],
-                },
+                ...(excludeReservationId
+                  ? { id: { not: excludeReservationId } }
+                  : {}),
+                ...buildActiveReservationWhere(now),
               },
             },
             include: {
@@ -108,18 +141,30 @@ export async function checkResourcesAvailability(
           },
         },
       }),
-      getEquipmentAvailabilityForPeriod(prisma, startDate, endDate),
+      getEquipmentAvailabilityForPeriod(prisma, envStartDate, envEndDate, {
+        excludeReservationId,
+      }),
     ]);
 
-    const now = new Date();
-    const overlapsToday = startDate <= now && endDate >= now;
-
     for (const res of resources) {
-      if (res.blocks.length > 0) {
+      const targetStart =
+        res.type === "ROOM" && roomStartDate ? roomStartDate : startDate;
+      const targetEnd =
+        res.type === "ROOM" && roomEndDate ? roomEndDate : endDate;
+      const overlapsToday = targetStart <= now && targetEnd >= now;
+
+      const matchingBlock = res.blocks.find(
+        (b) => b.startDate < targetEnd && b.endDate > targetStart
+      );
+      const matchingReservation = res.reservationItems.find(
+        (item) => item.startDate < targetEnd && item.endDate > targetStart
+      );
+
+      if (matchingBlock) {
         availabilities[res.id] = {
           resourceId: res.id,
           isAvailable: false,
-          conflictReason: `Indisponible (${res.blocks[0].reason})`,
+          conflictReason: `Indisponible (${matchingBlock.reason})`,
         };
       } else if (res.status === "MAINTENANCE" && overlapsToday) {
         availabilities[res.id] = {
@@ -127,8 +172,8 @@ export async function checkResourcesAvailability(
           isAvailable: false,
           conflictReason: "Actuellement en maintenance technique",
         };
-      } else if (res.reservationItems.length > 0) {
-        const conflictRef = res.reservationItems[0].reservation.reference;
+      } else if (matchingReservation) {
+        const conflictRef = matchingReservation.reservation.reference;
         availabilities[res.id] = {
           resourceId: res.id,
           isAvailable: false,
@@ -145,15 +190,30 @@ export async function checkResourcesAvailability(
     return {
       success: true,
       durationDays,
+      roomDurationDays,
       availabilities,
       equipmentAvailability,
     };
   } catch {
+    if (!isDemoFallbackEnabled()) {
+      return {
+        success: false,
+        message: "Service de disponibilité temporairement indisponible.",
+        durationDays,
+        roomDurationDays,
+        availabilities: {},
+        equipmentAvailability: {},
+      };
+    }
     // Mode aperçu si la base PostgreSQL n'est pas encore lancée
     const now = new Date();
-    const overlapsToday = startDate <= now && endDate >= now;
 
     for (const res of FALLBACK_RESOURCES) {
+      const targetStart =
+        res.type === "ROOM" && roomStartDate ? roomStartDate : startDate;
+      const targetEnd =
+        res.type === "ROOM" && roomEndDate ? roomEndDate : endDate;
+      const overlapsToday = targetStart <= now && targetEnd >= now;
       const blockedByMaint = res.status === "MAINTENANCE" && overlapsToday;
       availabilities[res.id] = {
         resourceId: res.id,
@@ -172,6 +232,7 @@ export async function checkResourcesAvailability(
     return {
       success: true,
       durationDays,
+      roomDurationDays,
       availabilities,
       equipmentAvailability: fallbackEquipmentAvailability,
     };
@@ -187,6 +248,9 @@ export interface SubmitBookingInput {
   mode: BookingMode;
   startDate: string;
   endDate: string;
+  splitRoomDates?: boolean;
+  roomStartDate?: string;
+  roomEndDate?: string;
   selectedResourceIds: string[];
   selectedInventory: SelectedInventoryLine[];
   client: {
@@ -217,45 +281,44 @@ export async function submitPublicBooking(
   input: SubmitBookingInput
 ): Promise<SubmitBookingResult> {
   try {
-    const startDate = new Date(input.startDate);
-    const endDate = new Date(input.endDate);
-
-    if (
-      isNaN(startDate.getTime()) ||
-      isNaN(endDate.getTime()) ||
-      endDate <= startDate
-    ) {
+    const parsed = publicBookingSchema.safeParse(input);
+    if (!parsed.success) {
       return {
         success: false,
-        message: "Les dates de réservation sont invalides.",
+        message: formatZodError(parsed.error),
       };
     }
 
-    if (!input.selectedResourceIds || input.selectedResourceIds.length === 0) {
-      return {
-        success: false,
-        message:
-          "Veuillez sélectionner au moins un espace (Salle ou Chambre) à l'étape 1.",
-      };
-    }
-
-    const { firstName, lastName, email, phone } = input.client;
-    if (!firstName?.trim() || !lastName?.trim() || !email?.trim() || !phone?.trim()) {
-      return {
-        success: false,
-        message: "Veuillez renseigner toutes vos coordonnées obligatoires.",
-      };
-    }
+    const startDate = new Date(parsed.data.startDate);
+    const endDate = new Date(parsed.data.endDate);
+    const roomDates =
+      parsed.data.splitRoomDates &&
+      parsed.data.roomStartDate &&
+      parsed.data.roomEndDate
+        ? {
+            startDate: new Date(parsed.data.roomStartDate),
+            endDate: new Date(parsed.data.roomEndDate),
+          }
+        : null;
 
     const result = await runSerializableTransaction((tx) =>
       executeCreateReservationInTx(tx, {
         startDate,
         endDate,
-        selectedResourceIds: input.selectedResourceIds,
-        selectedInventory: input.selectedInventory,
-        client: input.client,
+        roomDates,
+        selectedResourceIds: parsed.data.selectedResourceIds,
+        selectedInventory: parsed.data.selectedInventory,
+        client: parsed.data.client,
       })
     );
+
+    await sendBookingConfirmationEmail({
+      to: parsed.data.client.email,
+      clientName: `${parsed.data.client.firstName} ${parsed.data.client.lastName}`,
+      reference: result.reference,
+      totalAmount: result.totalAmount,
+      cautionAmount: result.cautionAmount,
+    }).catch(() => undefined);
 
     revalidatePath("/admin");
     revalidatePath("/admin/reservations");

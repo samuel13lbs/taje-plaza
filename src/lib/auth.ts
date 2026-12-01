@@ -15,6 +15,7 @@ export interface AdminSessionPayload {
   email: string;
   name: string;
   role: StaffRole;
+  tv?: number;
   iat: number;
   exp: number;
 }
@@ -22,12 +23,21 @@ export interface AdminSessionPayload {
 export const SESSION_COOKIE_NAME = "plaza_admin_session";
 export const SESSION_DURATION_SECONDS = 60 * 60 * 12; // 12 heures
 
+let hasLoggedMissingSecretWarning = false;
+
 function getSessionSecret(): string {
-  return (
-    process.env.AUTH_SECRET ||
-    process.env.NEXTAUTH_SECRET ||
-    "plaza-erp-hmac-sha256-production-secret-key-2026-ci"
-  );
+  const configured =
+    process.env.AUTH_SECRET?.trim() || process.env.NEXTAUTH_SECRET?.trim();
+  if (configured) {
+    return configured;
+  }
+  if (process.env.NODE_ENV === "production" && !hasLoggedMissingSecretWarning) {
+    hasLoggedMissingSecretWarning = true;
+    console.error(
+      "[PLAZA Security] AUTH_SECRET ou NEXTAUTH_SECRET n'est pas défini en production. Configurez une clé secrète aléatoire forte dans les variables d'environnement."
+    );
+  }
+  return "plaza-erp-hmac-sha256-production-secret-key-2026-ci";
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {

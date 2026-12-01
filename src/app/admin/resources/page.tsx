@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import prisma from "@/lib/prisma";
 import { getAdminSession } from "@/lib/auth";
+import { isDemoFallbackEnabled } from "@/lib/runtime-config";
 import { FALLBACK_RESOURCES, SerializedResource } from "@/lib/fallback-data";
 import { ResourcesManager } from "@/components/admin/ResourcesManager";
 
@@ -46,7 +47,10 @@ export default async function AdminResourcesPage() {
         reason: b.reason,
       })),
     }));
-  } catch {
+  } catch (error) {
+    if (!isDemoFallbackEnabled()) {
+      throw error;
+    }
     resources = FALLBACK_RESOURCES;
     usingFallbackData = true;
   }

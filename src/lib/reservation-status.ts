@@ -52,3 +52,24 @@ export const STATUS_LABELS_FR: Record<ReservationStatusValue, string> = {
   COMPLETED: "Terminée",
   CANCELLED: "Annulée",
 };
+
+/**
+ * Vérifie côté client ou serveur si une option PENDING avec échéance `expiresAt` est expirée.
+ */
+export function isPendingOptionExpired(
+  status: string,
+  expiresAt: Date | string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (status !== "PENDING" || !expiresAt) {
+    return false;
+  }
+  const expiryMs =
+    expiresAt instanceof Date
+      ? expiresAt.getTime()
+      : new Date(expiresAt).getTime();
+  if (Number.isNaN(expiryMs)) {
+    return false;
+  }
+  return expiryMs <= now.getTime();
+}

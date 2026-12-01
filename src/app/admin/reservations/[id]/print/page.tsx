@@ -41,7 +41,9 @@ export default async function AdminReservationPrintPage({
     );
   }
 
-  const { reservation } = await getReservationById(params.id);
+  const { reservation } = await getReservationById(params.id, {
+    includeConsumables: false,
+  });
 
   if (!reservation) {
     notFound();

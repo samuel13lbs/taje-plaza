@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -100,11 +100,56 @@ export function StaffInventoryCheckClient({
     extraBalanceDue: number;
   } | null>(null);
   const [isPending, startTransition] = useTransition();
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(false);
+  const hasHydratedDraftRef = useRef(false);
+  const draftStorageKey = `plaza_staff_check_draft_${initialReservation.id}`;
 
   useEffect(() => {
     setReservation(initialReservation);
-    setCheckState(buildInitialState(initialReservation));
-  }, [initialReservation]);
+    const freshState = buildInitialState(initialReservation);
+    hasHydratedDraftRef.current = false;
+
+    try {
+      const rawDraft = window.localStorage.getItem(draftStorageKey);
+      if (rawDraft && initialReservation.status !== "COMPLETED") {
+        const parsedDraft = JSON.parse(rawDraft) as {
+          checkState?: Record<string, ItemCheckState>;
+          generalNotes?: string;
+        };
+        const mergedState = parsedDraft.checkState
+          ? { ...freshState, ...parsedDraft.checkState }
+          : freshState;
+        const notesDraft =
+          typeof parsedDraft.generalNotes === "string"
+            ? parsedDraft.generalNotes
+            : "";
+
+        const hasStateChanges = Object.keys(freshState).some((itemId) => {
+          const base = freshState[itemId];
+          const cur = mergedState[itemId];
+          return (
+            !cur ||
+            cur.returnedQty !== base.returnedQty ||
+            cur.incidentKind !== base.incidentKind
+          );
+        });
+
+        if (hasStateChanges || notesDraft.trim().length > 0) {
+          setCheckState(mergedState);
+          setGeneralNotes(notesDraft);
+          setHasRestoredDraft(true);
+          hasHydratedDraftRef.current = true;
+          return;
+        }
+      }
+    } catch {
+      // Ignore brouillon corrompu
+    }
+
+    setHasRestoredDraft(false);
+    setCheckState(freshState);
+    hasHydratedDraftRef.current = true;
+  }, [initialReservation, draftStorageKey]);
 
   const equipmentLines = reservation.equipments.filter(
     (e) => e.category === "EQUIPMENT"
@@ -120,6 +165,46 @@ export function StaffInventoryCheckClient({
     reservation.status === "IN_PROGRESS";
 
   const isLocked = isAlreadyClosed || !canValidateStatus;
+
+  useEffect(() => {
+    if (!hasHydratedDraftRef.current || isLocked) return;
+    const baseState = buildInitialState(reservation);
+    const hasModifications =
+      generalNotes.trim().length > 0 ||
+      Object.keys(baseState).some((itemId) => {
+        const base = baseState[itemId];
+        const cur = checkState[itemId];
+        return (
+          !cur ||
+          cur.returnedQty !== base.returnedQty ||
+          cur.incidentKind !== base.incidentKind
+        );
+      });
+
+    try {
+      if (hasModifications) {
+        window.localStorage.setItem(
+          draftStorageKey,
+          JSON.stringify({ checkState, generalNotes })
+        );
+      } else {
+        window.localStorage.removeItem(draftStorageKey);
+      }
+    } catch {
+      // Quota localStorage plein ou mode privé
+    }
+  }, [checkState, generalNotes, isLocked, draftStorageKey, reservation]);
+
+  function clearLocalDraft() {
+    try {
+      window.localStorage.removeItem(draftStorageKey);
+    } catch {
+      // Ignore
+    }
+    setHasRestoredDraft(false);
+    setCheckState(buildInitialState(reservation));
+    setGeneralNotes("");
+  }
 
   function setReturnedQty(
     inventoryItemId: string,
@@ -260,48 +345,85 @@ export function StaffInventoryCheckClient({
     }
 
     setFeedback(null);
-    startTransition(async () => {
-      const result = await submitPostEventDamageReport({
-        reservationId: reservation.id,
-        generalNotes:
-          generalNotes.trim() ||
-          "Pointage express retour matériel effectué sur le terrain (Mobile Staff).",
-        lines: computedLines.map((l) => ({
-          inventoryItemId: l.eq.inventoryItemId,
-          brokenQty: l.brokenQty,
-          lostQty: l.lostQty,
-          notes:
-            l.missingOrDamagedQty > 0
-              ? `Pointage mobile : ${l.returnedQty}/${l.eq.quantity} intacts (${l.missingOrDamagedQty} ${l.incidentKind === "LOST" ? "perdu(s)/manquant(s)" : "cassé(s)"})`
-              : undefined,
-        })),
+    if (typeof window !== "undefined" && !window.navigator.onLine) {
+      setFeedback({
+        type: "error",
+        text: "Vous êtes actuellement hors-ligne. Votre pointage reste sauvegardé localement ; reconnectez-vous au Wi-Fi / 4G puis appuyez sur Valider.",
       });
+      return;
+    }
 
-      if (
-        result.success ||
-        (usingFallbackData && !isSecurityRejection(result.message))
-      ) {
-        setReservation((prev) => ({ ...prev, status: "COMPLETED" }));
-        setValidatedSettlement({
-          totalDamageAmount: result.totalDamageAmount ?? liveDamageTotal,
-          cautionPaid: result.cautionPaid ?? reservation.cautionPaid,
-          cautionToRefund: result.cautionToRefund ?? liveCautionToRefund,
-          extraBalanceDue: result.extraBalanceDue ?? liveExtraDue,
+    startTransition(async () => {
+      try {
+        const result = await submitPostEventDamageReport({
+          reservationId: reservation.id,
+          generalNotes:
+            generalNotes.trim() ||
+            "Pointage express retour matériel effectué sur le terrain (Mobile Staff).",
+          lines: computedLines.map((l) => ({
+            inventoryItemId: l.eq.inventoryItemId,
+            brokenQty: l.brokenQty,
+            lostQty: l.lostQty,
+            notes:
+              l.missingOrDamagedQty > 0
+                ? `Pointage mobile : ${l.returnedQty}/${l.eq.quantity} intacts (${l.missingOrDamagedQty} ${l.incidentKind === "LOST" ? "perdu(s)/manquant(s)" : "cassé(s)"})`
+                : undefined,
+          })),
         });
+
+        if (
+          result.success ||
+          (usingFallbackData && !isSecurityRejection(result.message))
+        ) {
+          try {
+            window.localStorage.removeItem(draftStorageKey);
+          } catch {
+            // Ignore
+          }
+          setHasRestoredDraft(false);
+          setReservation((prev) => ({ ...prev, status: "COMPLETED" }));
+          setValidatedSettlement({
+            totalDamageAmount: result.totalDamageAmount ?? liveDamageTotal,
+            cautionPaid: result.cautionPaid ?? reservation.cautionPaid,
+            cautionToRefund: result.cautionToRefund ?? liveCautionToRefund,
+            extraBalanceDue: result.extraBalanceDue ?? liveExtraDue,
+          });
+          setFeedback({
+            type: "success",
+            text: result.success
+              ? result.message
+              : "Pointage validé (Mode Démo) : état des lieux enregistré et caution liquidée.",
+          });
+        } else {
+          setFeedback({ type: "error", text: result.message });
+        }
+      } catch {
         setFeedback({
-          type: "success",
-          text: result.success
-            ? result.message
-            : "Pointage validé (Mode Démo) : état des lieux enregistré et caution liquidée.",
+          type: "error",
+          text: "Connexion interrompue : votre brouillon de pointage est conservé sur l'appareil. Réessayez dès le retour du réseau.",
         });
-      } else {
-        setFeedback({ type: "error", text: result.message });
       }
     });
   }
 
   return (
     <div className="space-y-4">
+      {hasRestoredDraft && !isLocked && (
+        <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-xs text-blue-900 flex items-center justify-between gap-2">
+          <span>
+            <strong>Brouillon local restauré :</strong> vos quantités pointées
+            précédemment ont été conservées sur l&apos;appareil.
+          </span>
+          <button
+            type="button"
+            onClick={clearLocalDraft}
+            className="px-2.5 py-1 rounded-lg bg-white border border-blue-300 font-bold text-[11px] hover:bg-blue-100 shrink-0"
+          >
+            Effacer brouillon
+          </button>
+        </div>
+      )}
+
       {/* Barre de retour et en-tête dossier */}
       <div className="flex items-center justify-between gap-2">
         <Link

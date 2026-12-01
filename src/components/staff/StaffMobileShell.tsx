@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -9,6 +10,8 @@ import {
   BedDouble,
   Monitor,
   LogOut,
+  WifiOff,
+  SunMoon,
 } from "lucide-react";
 import { AdminSessionPayload } from "@/lib/auth";
 import { logoutAdminAction } from "@/app/login/actions";
@@ -27,6 +30,50 @@ export function StaffMobileShell({
   const pathname = usePathname();
   const caps = getRoleCapabilities(session?.role);
   const erpHomeHref = getDefaultHomeForRole(session?.role);
+  const [isOffline, setIsOffline] = useState(false);
+  const [highContrast, setHighContrast] = useState(false);
+
+  useEffect(() => {
+    try {
+      const savedContrast = window.localStorage.getItem(
+        "plaza_staff_high_contrast"
+      );
+      if (savedContrast === "1") {
+        setHighContrast(true);
+      }
+    } catch {
+      // Ignore
+    }
+
+    const syncOnlineState = () => setIsOffline(!window.navigator.onLine);
+    syncOnlineState();
+    window.addEventListener("online", syncOnlineState);
+    window.addEventListener("offline", syncOnlineState);
+
+    if ("serviceWorker" in window.navigator) {
+      window.navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    }
+
+    return () => {
+      window.removeEventListener("online", syncOnlineState);
+      window.removeEventListener("offline", syncOnlineState);
+    };
+  }, []);
+
+  function toggleHighContrast() {
+    setHighContrast((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(
+          "plaza_staff_high_contrast",
+          next ? "1" : "0"
+        );
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }
 
   // Masquer la barre de navigation générique sur l'écran de pointage détaillé
   // pour laisser toute la place à la barre collante de validation en 1 clic.
@@ -59,8 +106,20 @@ export function StaffMobileShell({
   ].filter((item) => item.visible);
 
   return (
-    <div className="min-h-screen bg-slate-200/70 flex justify-center">
-      <div className="w-full max-w-lg min-h-screen bg-slate-50 flex flex-col shadow-xl border-x border-slate-200 relative">
+    <div
+      className={cn(
+        "min-h-screen flex justify-center",
+        highContrast ? "bg-slate-950" : "bg-slate-200/70"
+      )}
+    >
+      <div
+        className={cn(
+          "w-full max-w-lg min-h-screen flex flex-col shadow-xl border-x relative",
+          highContrast
+            ? "bg-white text-slate-950 border-slate-950 contrast-125"
+            : "bg-slate-50 border-slate-200"
+        )}
+      >
         {/* En-tête mobile compact */}
         <header className="sticky top-0 z-30 bg-slate-900 text-white px-4 py-3 flex items-center justify-between gap-2 shadow-sm">
           <Link href="/staff" className="flex items-center gap-2.5 min-w-0">
@@ -78,6 +137,22 @@ export function StaffMobileShell({
           </Link>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={toggleHighContrast}
+              aria-pressed={highContrast}
+              title="Basculer le mode contraste fort terrain"
+              className={cn(
+                "inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-bold transition-colors",
+                highContrast
+                  ? "bg-amber-400 text-slate-950"
+                  : "bg-slate-800 hover:bg-slate-700 text-slate-200"
+              )}
+            >
+              <SunMoon className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Contraste</span>
+            </button>
+
             <Link
               href={erpHomeHref}
               className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold transition-colors"
@@ -87,7 +162,21 @@ export function StaffMobileShell({
               <span>ERP</span>
             </Link>
 
-            <form action={logoutAdminAction}>
+            <form
+              action={logoutAdminAction}
+              onSubmit={() => {
+                if (typeof window !== "undefined" && "caches" in window) {
+                  window.caches
+                    .keys()
+                    .then((keys) =>
+                      keys
+                        .filter((k) => k.startsWith("plaza-staff-pwa"))
+                        .forEach((k) => window.caches.delete(k))
+                    )
+                    .catch(() => undefined);
+                }
+              }}
+            >
               <button
                 type="submit"
                 className="inline-flex items-center justify-center p-2 rounded-xl bg-slate-800 hover:bg-red-900/70 text-slate-300 hover:text-white transition-colors"
@@ -99,6 +188,16 @@ export function StaffMobileShell({
             </form>
           </div>
         </header>
+
+        {isOffline && (
+          <div className="bg-amber-500 text-slate-950 px-4 py-2 text-xs font-extrabold flex items-center gap-2 border-b border-amber-600">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>
+              Mode hors-ligne actif — vos saisies de pointage sont sauvegardées
+              localement en attendant le réseau.
+            </span>
+          </div>
+        )}
 
         {/* Contenu principal mobile */}
         <main

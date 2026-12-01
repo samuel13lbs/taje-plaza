@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   CalendarDays,
   ListFilter,
@@ -24,13 +25,27 @@ import {
   SerializedReservation,
   SerializedResource,
 } from "@/lib/fallback-data";
+import { isPendingOptionExpired } from "@/lib/reservation-status";
 import { cn, formatCurrency } from "@/lib/utils";
+
+export interface ReservationsPaginationMeta {
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
+  totalAllCount: number;
+  pendingCount: number;
+  confirmedCount: number;
+  initialStatus?: string;
+  initialQuery?: string;
+}
 
 interface ReservationsDashboardProps {
   reservations: SerializedReservation[];
   resources: SerializedResource[];
   usingFallbackData?: boolean;
   defaultView?: "CALENDAR" | "LIST";
+  pagination?: ReservationsPaginationMeta;
 }
 
 const STATUS_BADGE: Record<
@@ -85,26 +100,76 @@ export function ReservationsDashboard({
   resources,
   usingFallbackData = false,
   defaultView = "CALENDAR",
+  pagination,
 }: ReservationsDashboardProps) {
+  const router = useRouter();
   const [viewMode, setViewMode] = useState<"CALENDAR" | "LIST">(defaultView);
-  const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [statusFilter, setStatusFilter] = useState<string>(
+    pagination?.initialStatus || "ALL"
+  );
+  const [searchQuery, setSearchQuery] = useState<string>(
+    pagination?.initialQuery || ""
+  );
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Navigation par fenêtre de 14 jours dans le planning
+  useEffect(() => {
+    if (pagination) {
+      setStatusFilter(pagination.initialStatus || "ALL");
+      setSearchQuery(pagination.initialQuery || "");
+    }
+  }, [pagination]);
+
+  function navigateWithPagination(next: {
+    page?: number;
+    status?: string;
+    q?: string;
+    view?: "CALENDAR" | "LIST";
+  }) {
+    if (!pagination) return;
+    const params = new URLSearchParams();
+    const targetPage = next.page ?? 1;
+    const targetStatus = next.status ?? statusFilter;
+    const targetQ = (next.q ?? searchQuery).trim();
+    const targetView = next.view ?? viewMode;
+
+    if (targetPage > 1) params.set("page", String(targetPage));
+    if (targetStatus && targetStatus !== "ALL") {
+      params.set("status", targetStatus);
+    }
+    if (targetQ) params.set("q", targetQ);
+    if (targetView === "LIST") params.set("view", "LIST");
+
+    const qs = params.toString();
+    router.push(qs ? `/admin/reservations?${qs}` : "/admin/reservations");
+  }
+
+  // Helper YYYY-MM-DD local sans décalage de fuseau horaire
+  function formatLocalYmd(d: Date): string {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const dayNum = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${dayNum}`;
+  }
+
+  // Navigation par fenêtre de 14 ou 30 jours dans le planning
+  const [windowSize, setWindowSize] = useState<14 | 30>(14);
   const [dayOffset, setDayOffset] = useState<number>(-1);
 
   const windowDays = useMemo(() => {
     const base = startOfDay(new Date());
     base.setDate(base.getDate() + dayOffset);
 
-    return Array.from({ length: 14 }, (_, idx) => {
+    return Array.from({ length: windowSize }, (_, idx) => {
       const d = new Date(base);
       d.setDate(base.getDate() + idx);
       return d;
     });
-  }, [dayOffset]);
+  }, [dayOffset, windowSize]);
 
   const filteredReservations = useMemo(() => {
+    if (pagination) {
+      return reservations;
+    }
     return reservations
       .filter((r) => (statusFilter === "ALL" ? true : r.status === statusFilter))
       .filter((r) => {
@@ -118,18 +183,26 @@ export function ReservationsDashboard({
           company.includes(q)
         );
       });
-  }, [reservations, statusFilter, searchQuery]);
+  }, [reservations, statusFilter, searchQuery, pagination]);
 
-  // Recherche si une ressource est occupée un jour donné (date J)
+  // Recherche si une ressource est occupée un jour donné (date J) en UTC sans décalage de fuseau
   function getDayOccupancy(resource: SerializedResource, dayDate: Date) {
-    const dayStart = startOfDay(dayDate).getTime();
-    const dayEnd = dayStart + 24 * 60 * 60 * 1000;
+    const dayStartUtc = Date.UTC(
+      dayDate.getFullYear(),
+      dayDate.getMonth(),
+      dayDate.getDate()
+    );
+    const dayEndUtc = Date.UTC(
+      dayDate.getFullYear(),
+      dayDate.getMonth(),
+      dayDate.getDate() + 1
+    );
 
-    // 1. Vérifier les blocages de maintenance
+    // 1. Vérifier les blocages de maintenance (même journée ou multi-jours)
     const block = resource.blocks.find((b) => {
-      const bStart = startOfDay(new Date(b.startDate)).getTime();
-      const bEnd = startOfDay(new Date(b.endDate)).getTime();
-      return bStart < dayEnd && bEnd >= dayEnd;
+      const bStart = new Date(b.startDate).getTime();
+      const bEnd = new Date(b.endDate).getTime();
+      return bStart < dayEndUtc && bEnd > dayStartUtc;
     });
 
     if (block) {
@@ -139,14 +212,14 @@ export function ReservationsDashboard({
       };
     }
 
-    // 2. Vérifier les réservations actives
+    // 2. Vérifier les réservations actives sur l'intervalle [startDate, endDate)
     for (const res of reservations) {
       if (res.status === "CANCELLED") continue;
       for (const item of res.items) {
         if (item.resourceId !== resource.id) continue;
-        const iStart = startOfDay(new Date(item.startDate)).getTime();
-        const iEnd = startOfDay(new Date(item.endDate)).getTime();
-        if (iStart < dayEnd && iEnd >= dayEnd) {
+        const iStart = new Date(item.startDate).getTime();
+        const iEnd = new Date(item.endDate).getTime();
+        if (iStart < dayEndUtc && iEnd > dayStartUtc) {
           return {
             type: "RESERVATION" as const,
             reservation: res,
@@ -158,12 +231,25 @@ export function ReservationsDashboard({
     return null;
   }
 
-  const pendingCount = reservations.filter(
-    (r) => r.status === "PENDING"
-  ).length;
-  const confirmedCount = reservations.filter(
-    (r) => r.status === "CONFIRMED" || r.status === "IN_PROGRESS"
-  ).length;
+  const pendingCount = pagination
+    ? pagination.pendingCount
+    : reservations.filter((r) => r.status === "PENDING").length;
+  const confirmedCount = pagination
+    ? pagination.confirmedCount
+    : reservations.filter(
+        (r) => r.status === "CONFIRMED" || r.status === "IN_PROGRESS"
+      ).length;
+  const totalDossiersCount = pagination
+    ? pagination.totalAllCount
+    : reservations.length;
+
+  useEffect(() => {
+    return () => {
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
+      }
+    };
+  }, []);
 
   return (
     <div className="space-y-6">
@@ -204,7 +290,7 @@ export function ReservationsDashboard({
             )}
           >
             <ListFilter className="w-4 h-4" />
-            <span>Liste des Dossiers ({reservations.length})</span>
+            <span>Liste des Dossiers ({totalDossiersCount})</span>
           </button>
         </div>
 
@@ -238,17 +324,48 @@ export function ReservationsDashboard({
                 Calendrier d&apos;Occupation — Grande Salle &amp; Suites
               </h2>
               <p className="text-xs text-slate-500">
-                Cliquez directement sur un créneau réservé pour ouvrir le
-                dossier, encaisser un acompte ou imprimer la fiche logistique.
+                Cliquez sur un créneau réservé pour ouvrir le dossier ou sur une
+                cellule « Libre » pour créer une réservation pré-remplie.
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 mr-1">
+                <button
+                  type="button"
+                  onClick={() => setWindowSize(14)}
+                  className={cn(
+                    "px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors",
+                    windowSize === 14
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-600 hover:bg-slate-100"
+                  )}
+                >
+                  14 jours
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWindowSize(30)}
+                  className={cn(
+                    "px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors",
+                    windowSize === 30
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-600 hover:bg-slate-100"
+                  )}
+                >
+                  30 jours (Mois)
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() => setDayOffset((d) => d - 7)}
+                onClick={() =>
+                  setDayOffset((d) => d - (windowSize === 30 ? 15 : 7))
+                }
                 className="p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700"
-                title="7 jours précédents"
+                title={
+                  windowSize === 30 ? "15 jours précédents" : "7 jours précédents"
+                }
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -261,18 +378,27 @@ export function ReservationsDashboard({
               </button>
               <button
                 type="button"
-                onClick={() => setDayOffset((d) => d + 7)}
+                onClick={() =>
+                  setDayOffset((d) => d + (windowSize === 30 ? 15 : 7))
+                }
                 className="p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700"
-                title="7 jours suivants"
+                title={
+                  windowSize === 30 ? "15 jours suivants" : "7 jours suivants"
+                }
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Grille Gantt 14 jours */}
+          {/* Grille Gantt 14 / 30 jours */}
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse min-w-[980px]">
+            <table
+              className={cn(
+                "w-full border-collapse",
+                windowSize === 30 ? "min-w-[1860px]" : "min-w-[980px]"
+              )}
+            >
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50">
                   <th className="py-3 px-4 text-left text-xs font-bold uppercase tracking-wider text-slate-500 w-64 sticky left-0 bg-slate-50 z-10 border-r border-slate-200">
@@ -282,12 +408,18 @@ export function ReservationsDashboard({
                     const isToday =
                       startOfDay(day).getTime() ===
                       startOfDay(new Date()).getTime();
+                    const dow = day.getDay();
+                    const isWeekend = dow === 5 || dow === 6 || dow === 0;
                     return (
                       <th
                         key={day.toISOString()}
                         className={cn(
                           "py-2.5 px-1.5 text-center border-r border-slate-200/80 min-w-[56px]",
-                          isToday ? "bg-amber-50/90" : ""
+                          isToday
+                            ? "bg-amber-50/90"
+                            : isWeekend
+                            ? "bg-amber-50/40"
+                            : ""
                         )}
                       >
                         <span className="block text-[10px] font-semibold uppercase text-slate-400">
@@ -342,14 +474,21 @@ export function ReservationsDashboard({
                       const occ = getDayOccupancy(resource, day);
 
                       if (!occ) {
+                        const dateStr = formatLocalYmd(day);
                         return (
                           <td
                             key={day.toISOString()}
                             className="p-1 border-r border-slate-100 text-center"
                           >
-                            <div className="h-11 rounded-lg bg-slate-50/60 border border-dashed border-slate-200/70 flex items-center justify-center text-[10px] text-slate-300">
+                            <Link
+                              href={`/admin/reservations/new?resourceId=${encodeURIComponent(
+                                resource.id
+                              )}&startDate=${dateStr}`}
+                              title={`Créer une réservation pour ${resource.name} le ${dateStr}`}
+                              className="h-11 rounded-lg bg-slate-50/60 hover:bg-amber-50 border border-dashed border-slate-200/70 hover:border-amber-400 flex items-center justify-center text-[10px] text-slate-300 hover:text-amber-700 font-semibold transition-colors"
+                            >
                               Libre
-                            </div>
+                            </Link>
                           </td>
                         );
                       }
@@ -449,7 +588,18 @@ export function ReservationsDashboard({
               <input
                 type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  if (pagination) {
+                    if (searchDebounceRef.current) {
+                      clearTimeout(searchDebounceRef.current);
+                    }
+                    searchDebounceRef.current = setTimeout(() => {
+                      navigateWithPagination({ page: 1, q: val });
+                    }, 300);
+                  }
+                }}
                 placeholder="Réf. PLZ, client, société..."
                 className="pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
               />
@@ -457,7 +607,13 @@ export function ReservationsDashboard({
 
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => {
+                const nextStatus = e.target.value;
+                setStatusFilter(nextStatus);
+                if (pagination) {
+                  navigateWithPagination({ page: 1, status: nextStatus });
+                }
+              }}
               className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700"
             >
               <option value="ALL">Tous les statuts</option>
@@ -593,6 +749,22 @@ export function ReservationsDashboard({
                           <StatusIcon className="w-3.5 h-3.5" />
                           {res.status}
                         </span>
+                        {res.status === "PENDING" && res.expiresAt && (
+                          <p
+                            className={cn(
+                              "text-[11px] font-semibold mt-1",
+                              isPendingOptionExpired(res.status, res.expiresAt)
+                                ? "text-red-600"
+                                : "text-amber-700"
+                            )}
+                          >
+                            {isPendingOptionExpired(res.status, res.expiresAt)
+                              ? "Option expirée"
+                              : `Expire le ${new Date(
+                                  res.expiresAt
+                                ).toLocaleDateString("fr-FR")}`}
+                          </p>
+                        )}
                       </td>
 
                       <td className="py-4 px-6 text-right">
@@ -631,6 +803,44 @@ export function ReservationsDashboard({
             </tbody>
           </table>
         </div>
+
+        {pagination && (
+          <div className="px-4 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
+            <span>
+              Page <strong>{pagination.page}</strong> sur{" "}
+              <strong>{pagination.totalPages}</strong> —{" "}
+              <strong>{pagination.totalCount}</strong> dossier(s)
+              {pagination.totalCount !== pagination.totalAllCount
+                ? ` (sur ${pagination.totalAllCount} au total)`
+                : ""}
+            </span>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={pagination.page <= 1}
+                onClick={() =>
+                  navigateWithPagination({ page: pagination.page - 1 })
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold text-slate-700"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Précédent</span>
+              </button>
+              <button
+                type="button"
+                disabled={pagination.page >= pagination.totalPages}
+                onClick={() =>
+                  navigateWithPagination({ page: pagination.page + 1 })
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold text-slate-700"
+              >
+                <span>Suivant</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

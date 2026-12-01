@@ -14,6 +14,7 @@ import {
   X,
   AlertTriangle,
   ShieldCheck,
+  Download,
 } from "lucide-react";
 import { SerializedReservation } from "@/lib/fallback-data";
 import {
@@ -185,6 +186,15 @@ export function BillingDashboardClient({
             paiements et ajustement manuel des cautions matériel.
           </p>
         </div>
+
+        <a
+          href="/admin/billing/export"
+          download
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition-colors self-start sm:self-center"
+        >
+          <Download className="w-4 h-4 text-amber-400" />
+          <span>Exporter CSV (Excel)</span>
+        </a>
       </div>
 
       {usingFallbackData && (
@@ -286,6 +296,14 @@ export function BillingDashboardClient({
                   (s, d) => s + d.deductedAmount,
                   0
                 );
+                const cautionRefunded = (res.settlements ?? [])
+                  .filter((s) => s.type === "CAUTION_REFUND")
+                  .reduce((sum, s) => sum + s.amount, 0);
+                const netCautionDue = Math.max(0, res.cautionPaid - damageSum);
+                const cautionRemaining = Math.max(
+                  0,
+                  netCautionDue - cautionRefunded
+                );
 
                 return (
                   <tr key={res.id} className="hover:bg-slate-50/80">
@@ -333,6 +351,19 @@ export function BillingDashboardClient({
                           Retenue casse : -{formatCurrency(damageSum)}
                         </span>
                       )}
+                      {netCautionDue > 0 && (
+                        <div className="mt-1">
+                          {cautionRemaining === 0 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[10px]">
+                              Caution restituée ({formatCurrency(cautionRefunded)})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium text-[10px]">
+                              Reste à rendre : {formatCurrency(cautionRemaining)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="py-4 px-4">
                       <span
@@ -342,6 +373,8 @@ export function BillingDashboardClient({
                             ? "bg-emerald-100 text-emerald-800"
                             : inv?.paymentStatus === "PARTIALLY_PAID"
                             ? "bg-amber-100 text-amber-900"
+                            : inv?.paymentStatus === "REFUNDED"
+                            ? "bg-indigo-100 text-indigo-800"
                             : "bg-red-100 text-red-800"
                         )}
                       >

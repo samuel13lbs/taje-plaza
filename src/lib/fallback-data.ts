@@ -92,6 +92,44 @@ export interface SerializedDamageReport {
   createdAt: string;
 }
 
+export interface SerializedCautionSettlement {
+  id: string;
+  reservationId: string;
+  type: "CAUTION_REFUND" | "PAYMENT_REFUND";
+  amount: number;
+  paymentMethod: "CASH" | "MOBILE_MONEY" | "CREDIT_CARD" | "BANK_TRANSFER";
+  reference: string | null;
+  notes: string | null;
+  processedBy: string;
+  settledAt: string;
+}
+
+export interface SerializedStaffUser {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  role: "ADMIN" | "RECEPTIONIST" | "STOCK_MANAGER";
+  isActive: boolean;
+  tokenVersion: number;
+  createdAt: string;
+}
+
+export interface SerializedAuditLog {
+  id: string;
+  actorId: string | null;
+  actorEmail: string;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  summary: string;
+  metadata: string | null;
+  createdAt: string;
+}
+
 export interface SerializedReservation {
   id: string;
   reference: string;
@@ -100,6 +138,7 @@ export interface SerializedReservation {
   depositPaid: number;
   cautionPaid: number;
   notes: string | null;
+  expiresAt?: string | null;
   createdAt: string;
   user: {
     id: string;
@@ -115,6 +154,7 @@ export interface SerializedReservation {
   equipments: SerializedReservationEquipment[];
   invoices: SerializedInvoice[];
   damageReports: SerializedDamageReport[];
+  settlements?: SerializedCautionSettlement[];
 }
 
 export const FALLBACK_INVENTORY_ITEMS: SerializedInventoryItem[] = [
@@ -350,6 +390,7 @@ export const FALLBACK_RESERVATIONS: SerializedReservation[] = [
     cautionPaid: 1625000,
     notes:
       "Mariage de 300 convives avec disposition impériale, estrade mariés éclairée et suite nuptiale.",
+    expiresAt: addDaysISO(2),
     createdAt: new Date().toISOString(),
     user: {
       id: "seed-user-1",
@@ -648,5 +689,71 @@ export const FALLBACK_RESERVATIONS: SerializedReservation[] = [
       },
     ],
     damageReports: [],
+    settlements: [],
+  },
+];
+
+export const FALLBACK_STAFF_USERS: SerializedStaffUser[] = [
+  {
+    id: "staff-admin-01",
+    firstName: "Jean-Marc",
+    lastName: "Kouassi",
+    email: "admin@complexe-plaza.com",
+    phone: "+225 07 00 00 00 01",
+    role: "ADMIN",
+    isActive: true,
+    tokenVersion: 0,
+    createdAt: addDaysISO(-30),
+  },
+  {
+    id: "staff-reception-01",
+    firstName: "Awa",
+    lastName: "Diallo",
+    email: "reception@complexe-plaza.com",
+    phone: "+225 07 00 00 00 02",
+    role: "RECEPTIONIST",
+    isActive: true,
+    tokenVersion: 0,
+    createdAt: addDaysISO(-30),
+  },
+  {
+    id: "staff-stock-01",
+    firstName: "Moussa",
+    lastName: "Traoré",
+    email: "stock@complexe-plaza.com",
+    phone: "+225 07 00 00 00 03",
+    role: "STOCK_MANAGER",
+    isActive: true,
+    tokenVersion: 0,
+    createdAt: addDaysISO(-30),
+  },
+];
+
+export const FALLBACK_AUDIT_LOGS: SerializedAuditLog[] = [
+  {
+    id: "audit-seed-1",
+    actorId: "staff-admin-01",
+    actorEmail: "admin@complexe-plaza.com",
+    actorName: "Jean-Marc Kouassi",
+    actorRole: "ADMIN",
+    action: "PAYMENT_RECORDED",
+    entityType: "Reservation",
+    entityId: "seed-booking-3",
+    summary: "Encaissement intégral 1 087 500 FCFA sur #PLZ-261112-5902 (VIR-2026-5902)",
+    metadata: null,
+    createdAt: addDaysISO(-4),
+  },
+  {
+    id: "audit-seed-2",
+    actorId: "staff-reception-01",
+    actorEmail: "reception@complexe-plaza.com",
+    actorName: "Awa Diallo",
+    actorRole: "RECEPTIONIST",
+    action: "STATUS_CHANGED",
+    entityType: "Reservation",
+    entityId: "seed-booking-2",
+    summary: "Confirmation dossier #PLZ-261019-3105 suite à l'acompte Mobile Money",
+    metadata: null,
+    createdAt: addDaysISO(-2),
   },
 ];

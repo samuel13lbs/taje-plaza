@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import {
   PackageCheck,
   BedDouble,
@@ -16,11 +17,12 @@ import { formatCurrency } from "@/lib/utils";
 export const dynamic = "force-dynamic";
 
 export default async function StaffMobileHomePage() {
-  const [session, data] = await Promise.all([
-    getAdminSession(),
-    getReservationsAndResources(),
-  ]);
-  const caps = getRoleCapabilities(session?.role);
+  const session = await getAdminSession();
+  if (!session) {
+    redirect("/login?callbackUrl=/staff");
+  }
+  const data = await getReservationsAndResources();
+  const caps = getRoleCapabilities(session.role);
 
   const rooms = data.resources.filter((r) => r.type === "ROOM");
   const cleaningRooms = rooms.filter((r) => r.status === "CLEANING");

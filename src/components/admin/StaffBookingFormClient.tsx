@@ -40,9 +40,25 @@ interface StaffBookingFormClientProps {
   inventory: SerializedInventoryItem[];
   userRole: StaffRole;
   usingFallbackData?: boolean;
+  preselectedResourceId?: string;
+  preselectedStartDate?: string;
 }
 
-function getDefaultDates() {
+function getDefaultDates(preselectedStartDate?: string) {
+  if (
+    preselectedStartDate &&
+    /^\d{4}-\d{2}-\d{2}$/.test(preselectedStartDate)
+  ) {
+    const startUtc = new Date(`${preselectedStartDate}T00:00:00.000Z`);
+    if (!Number.isNaN(startUtc.getTime())) {
+      const endUtc = new Date(startUtc);
+      endUtc.setUTCDate(endUtc.getUTCDate() + 1);
+      return {
+        start: preselectedStartDate,
+        end: endUtc.toISOString().split("T")[0],
+      };
+    }
+  }
   const start = new Date();
   start.setDate(start.getDate() + 1);
   const end = new Date(start);
@@ -74,10 +90,12 @@ export function StaffBookingFormClient({
   inventory,
   userRole,
   usingFallbackData = false,
+  preselectedResourceId,
+  preselectedStartDate,
 }: StaffBookingFormClientProps) {
   const router = useRouter();
   const caps = getRoleCapabilities(userRole);
-  const defaults = getDefaultDates();
+  const defaults = getDefaultDates(preselectedStartDate);
 
   const [startDate, setStartDate] = useState(defaults.start);
   const [endDate, setEndDate] = useState(defaults.end);
@@ -91,7 +109,12 @@ export function StaffBookingFormClient({
   const [isCheckingAvail, setIsCheckingAvail] = useState(false);
   const [availError, setAvailError] = useState<string | null>(null);
 
-  const [selectedResourceIds, setSelectedResourceIds] = useState<string[]>([]);
+  const [selectedResourceIds, setSelectedResourceIds] = useState<string[]>(() =>
+    preselectedResourceId &&
+    resources.some((r) => r.id === preselectedResourceId)
+      ? [preselectedResourceId]
+      : []
+  );
   const [selectedQuantities, setSelectedQuantities] = useState<
     Record<string, number>
   >({});
@@ -255,7 +278,7 @@ export function StaffBookingFormClient({
       if (!item) continue;
 
       if (item.category === "EQUIPMENT") {
-        equipmentTotal += item.unitPrice * qty * durationDays;
+        equipmentTotal += item.unitPrice * qty;
         const baseReplacement =
           item.replacementCost && item.replacementCost > 0
             ? item.replacementCost
@@ -303,7 +326,8 @@ export function StaffBookingFormClient({
     selectedQuantities,
     resources,
     inventory,
-    durationDays,
+    startDate,
+    endDate,
     caps.canManagePricing,
     customTotalOverride,
     customCautionOverride,

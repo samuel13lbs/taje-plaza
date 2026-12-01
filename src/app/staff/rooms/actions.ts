@@ -3,8 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { ReservationStatus, ResourceStatus } from "@prisma/client";
 import prisma from "@/lib/prisma";
-import { requireStaffRole } from "@/lib/auth";
+import { requireActiveStaffRole } from "@/lib/staff-guard";
 import { runSerializableTransaction } from "@/lib/transactions";
+import { formatZodError, staffReportRoomIssueSchema } from "@/lib/validation";
 
 export interface StaffRoomActionResult {
   success: boolean;
@@ -26,7 +27,7 @@ export async function staffCompleteCleaningAction(
   resourceId: string
 ): Promise<StaffRoomActionResult> {
   try {
-    await requireStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
+    await requireActiveStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
 
     if (!resourceId) {
       return { success: false, message: "Identifiant de chambre manquant." };
@@ -83,7 +84,7 @@ export async function staffMoveRoomToCleaningAction(
   resourceId: string
 ): Promise<StaffRoomActionResult> {
   try {
-    await requireStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
+    await requireActiveStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
 
     if (!resourceId) {
       return { success: false, message: "Identifiant de chambre manquant." };
@@ -158,23 +159,22 @@ export async function staffReportRoomIssueAction(
   formData: FormData
 ): Promise<StaffRoomActionResult> {
   try {
-    await requireStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
+    await requireActiveStaffRole(["ADMIN", "RECEPTIONIST", "STOCK_MANAGER"]);
 
-    const resourceId = (formData.get("resourceId") as string)?.trim();
-    const rawReason = (formData.get("reason") as string)?.trim();
-    const durationDaysRaw = parseInt(
-      (formData.get("durationDays") as string) || "2",
-      10
-    );
+    const parsed = staffReportRoomIssueSchema.safeParse({
+      resourceId: formData.get("resourceId"),
+      reason: formData.get("reason"),
+      durationDays: formData.get("durationDays") || "2",
+    });
 
-    if (!resourceId || !rawReason) {
+    if (!parsed.success) {
       return {
         success: false,
-        message: "Veuillez indiquer la nature du problème technique.",
+        message: formatZodError(parsed.error),
       };
     }
 
-    const durationDays = Math.min(30, Math.max(1, durationDaysRaw || 2));
+    const { resourceId, reason: rawReason, durationDays } = parsed.data;
     const startDate = new Date();
     const endDate = new Date(
       startDate.getTime() + durationDays * 24 * 60 * 60 * 1000
